@@ -61,7 +61,7 @@ from .options import rain_warning_subentries
 from .radar.isotime import iso
 from .radar.rain_events import NO_EVENT, ONGOING, UPCOMING, VIEW_KEYS, overall_status
 from .radar import rain_warning
-from .radar.nearby import upstream_nearest
+from .radar.nearby import uniform_nearby, upstream_nearest
 from .precipitation_total import (
     PrecipitationTotalExtraData,
     counted_on_grid,
@@ -760,8 +760,9 @@ class RainWarningStatusSensor(RainWarningEntity, SensorEntity):
         ``peak_10min`` (mm), and its measured ``type`` (None while upcoming).
         ``expected_type`` is the measured type when there is one, otherwise
         HymecNG's estimate: the type of the nearest precipitation within 5 km
-        on the side the rain comes from, only while RV's neighbourhood
-        evaluation sees it approaching (None while dry, or without that). Empty while there is no view. None of it is
+        on the side the rain comes from while RV's neighbourhood evaluation
+        sees it approaching, else the one kind all precipitation around is of
+        (None while dry, or when neither applies). Empty while there is no view. None of it is
         recorded.
 
         """
@@ -779,25 +780,28 @@ class RainWarningStatusSensor(RainWarningEntity, SensorEntity):
 
         HymecNG's nearest precipitation of each sector (read while the entry
         tracks rain events), taken on the side RV's neighbourhood evaluation
-        says the rain comes from. None unless that rain approaches, so a
-        shower moving away or passing by never sets the type; None too while
-        either coordinator has no recent enough data.
+        says the rain comes from, while it approaches. Without that (rain
+        forming overhead, moving slowly, or no precipitation on that side),
+        the kind all precipitation around is of, when it lies in at least
+        three directions and is all one kind (uniform_nearby). None
+        otherwise, and while HymecNG has no recent enough data.
 
         """
         coordinators = self.coordinator.config_entry.runtime_data.coordinators
-        rv = coordinators.get("rv")
-        if rv is None or rv.data is None or not rv.data_is_reportable:
-            return None
-        from_bearing = rv.data.data.get("approach_from_bearing")
-        if not rv.data.data.get("approaching") or from_bearing is None:
-            return None
         hymecng = coordinators.get("hymecng")
         if hymecng is None or hymecng.data is None or not hymecng.data_is_reportable:
             return None
         sectors = hymecng.data.data.get(KEY_PRECIPITATION_TYPE_NEARBY)
         if not isinstance(sectors, dict):
             return None
-        return upstream_nearest(sectors, from_bearing)
+        rv = coordinators.get("rv")
+        if rv is not None and rv.data is not None and rv.data_is_reportable:
+            from_bearing = rv.data.data.get("approach_from_bearing")
+            if rv.data.data.get("approaching") and from_bearing is not None:
+                found = upstream_nearest(sectors, from_bearing)
+                if found is not None:
+                    return found
+        return uniform_nearby(sectors)
 
 
 class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity):

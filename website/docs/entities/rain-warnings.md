@@ -92,7 +92,7 @@ is out of date, like the other forecast sensors.
 | `peak_1h` | The rain in its wettest hour, in mm |
 | `peak_10min` | The rain in its wettest 10 minutes, in mm |
 | `type` | The measured precipitation type of the event, such as `rain` or `snow`, as in [Rain events](rain-events.md); `null` while it is only forecast, since DWD forecasts no type |
-| `expected_type` | The measured `type` once there is one; before that an estimate: the type of the nearest precipitation the radar sees within 5 km on the side the rain comes from, such as `snow` when snow is approaching. Only with *Evaluate the area around the location* on and while the rain approaches; `null` otherwise, or when there is none |
+| `expected_type` | The measured `type` once there is one; before that an estimate: the type of the nearest precipitation the radar sees within 5 km on the side the rain comes from, such as `snow` when snow is approaching. Only with *Evaluate the area around the location* on and while the rain approaches. Otherwise, when all precipitation within 5 km is of one kind and lies in at least three directions, that kind (all snow around means snow, whichever way it moves); `null` when neither applies |
 
 All of them are `null` while the status is `dry`, and none is recorded in
 history.

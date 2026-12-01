@@ -314,11 +314,21 @@ async def test_expected_type_is_the_measured_one_or_the_nearest(
     # The rain from the west is snow; the nearer rain east of it is behind.
     assert state.attributes["expected_type"] == "snow"
 
-    # Rain that does not come towards the location gives no type.
+    # Rain that does not come towards the location gives no type ...
     rv["approaching"] = False
     coordinators["rv"].async_update_listeners()
     await hass.async_block_till_done()
     assert hass.states.get(status).attributes["expected_type"] is None
+
+    # ... unless all precipitation around is of one kind, in 3+ directions.
+    coordinators["hymecng"].data.data["precipitation_type_nearby"] = {
+        "W": ["snow", 3.0],
+        "E": ["snow", 1.0],
+        "N": ["snow", 4.0],
+    }
+    coordinators["rv"].async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get(status).attributes["expected_type"] == "snow"
 
 
 async def test_expected_type_prefers_the_measured_type(make_entry, hass: HomeAssistant) -> None:

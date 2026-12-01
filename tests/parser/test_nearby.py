@@ -13,6 +13,7 @@ from radar.nearby import (
     nearest_class,
     nearest_class_by_sector,
     rain_track,
+    uniform_nearby,
     upstream_max,
     upstream_nearest,
 )
@@ -185,3 +186,10 @@ def test_nearest_class_by_sector_and_upstream_nearest() -> None:
     assert upstream_nearest(sectors, 180) is None
     # A stored copy holds lists and labels.
     assert upstream_nearest({"S": ["snow", 2.0]}, 200) == "snow"
+
+
+def test_uniform_nearby_needs_one_kind_in_three_directions() -> None:
+    assert uniform_nearby({"N": ["snow", 2.0], "E": ["snow", 4.0], "S": ["snow", 1.0]}) == "snow"
+    assert uniform_nearby({"N": ["snow", 2.0], "E": ["snow", 4.0]}) is None
+    assert uniform_nearby({"N": ["snow", 2.0], "E": ["rain", 4.0], "S": ["snow", 1.0]}) is None
+    assert uniform_nearby({}) is None

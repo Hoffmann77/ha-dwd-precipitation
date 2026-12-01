@@ -95,7 +95,7 @@ Radarvorhersage veraltet ist, wie die anderen Vorhersagesensoren.
 | `peak_1h` | Der Regen in seiner nassesten Stunde, in mm |
 | `peak_10min` | Der Regen in seinen nassesten 10 Minuten, in mm |
 | `type` | Die gemessene Niederschlagsart des Ereignisses, etwa `rain` oder `snow`, wie in [Regenereignisse](rain-events.md); `null`, solange es nur vorhergesagt ist, da der DWD keine Art vorhersagt |
-| `expected_type` | Der gemessene `type`, sobald es ihn gibt; davor eine Schätzung: die Art des nächstgelegenen Niederschlags, den das Radar im Umkreis von 5 km auf der Seite sieht, von der der Regen kommt, etwa `snow`, wenn Schnee heranzieht. Nur mit *Umgebung des Standorts auswerten* und solange der Regen heranzieht; sonst `null`, ebenso wenn dort keiner ist |
+| `expected_type` | Der gemessene `type`, sobald es ihn gibt; davor eine Schätzung: die Art des nächstgelegenen Niederschlags, den das Radar im Umkreis von 5 km auf der Seite sieht, von der der Regen kommt, etwa `snow`, wenn Schnee heranzieht. Nur mit *Umgebung des Standorts auswerten* und solange der Regen heranzieht. Sonst, wenn aller Niederschlag im 5-km-Umkreis von einer Art ist und in mindestens drei Richtungen liegt, diese Art (ringsum Schnee heißt Schnee, egal wohin er zieht); `null`, wenn beides nicht zutrifft |
 
 Alle sind `null`, solange der Status `dry` ist, und keines wird im Verlauf
 aufgezeichnet.

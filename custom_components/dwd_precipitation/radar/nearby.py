@@ -39,6 +39,9 @@ COMPASS_8 = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 # How far either side of the direction the rain comes from a cell may lie and
 # still count (degrees): the facing sector and its two neighbours.
 UPSTREAM_HALF_WIDTH = 67.5
+# How many of the eight directions must hold precipitation of one kind for
+# that kind to count without a known direction (uniform_nearby).
+UNIFORM_MIN_SECTORS = 3
 
 
 def _distances(
@@ -208,6 +211,23 @@ def upstream_nearest(sectors: Mapping[str, Sequence], from_bearing: float) -> An
     if not found:
         return None
     return min(found, key=lambda item: item[1])[0]
+
+
+def uniform_nearby(
+    sectors: Mapping[str, Sequence], min_sectors: int = UNIFORM_MIN_SECTORS
+) -> Any:
+    """Return the value every sector agrees on, if the precipitation is all around.
+
+    ``sectors`` as for upstream_nearest. When at least ``min_sectors`` of the
+    eight directions hold precipitation and all of it is of one kind (all
+    snow, say), that kind is what comes, whichever way the rain moves; the
+    direction does not matter then. None otherwise.
+
+    """
+    values = {item[0] for item in sectors.values()}
+    if len(sectors) < min_sectors or len(values) != 1:
+        return None
+    return values.pop()
 
 
 def _centroid(

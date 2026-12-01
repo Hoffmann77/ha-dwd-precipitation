@@ -15,6 +15,7 @@ from .nearby import (
     nearest_class,
     nearest_class_by_sector,
     rain_track,
+    uniform_nearby,
     upstream_nearest,
     upstream_max,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "nearest_class",
     "nearest_class_by_sector",
     "rain_track",
+    "uniform_nearby",
     "upstream_nearest",
     "upstream_max",
     "read_odim_classification_at",
