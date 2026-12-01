@@ -10,7 +10,9 @@ from datetime import timedelta
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.typing import ConfigType
 
 from .coordinator import BaseProductUpdateCoordinator
 from .options import (
@@ -21,7 +23,8 @@ from .options import (
 )
 from .radar.rain_warning import RainWarning
 from .utils import DownloadCache
-from .const import CONF_DRY_STREAK_SOURCE, LEGACY_DRY_STREAK_SOURCE, PLATFORMS
+from .const import CONF_DRY_STREAK_SOURCE, DOMAIN, LEGACY_DRY_STREAK_SOURCE, PLATFORMS
+from .frontend import async_register_card
 from .hourly_history import HourlyHistory
 from .rain_events_tracker import RainEventsTracker
 from .save_deadline import SaveDeadline
@@ -71,6 +74,15 @@ class DwdRuntimeData:
     # The location's own rain warning (the default_rain_warning option); None
     # with the option off.
     default_warning: RainWarning | None = None
+
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Make the shipped dashboard card available (see frontend/)."""
+    await async_register_card(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: DwdConfigEntry) -> bool:

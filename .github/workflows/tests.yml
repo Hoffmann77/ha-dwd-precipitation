@@ -39,6 +39,17 @@ jobs:
       - name: Run pyright
         run: uv run --no-sync pyright
 
+  # The dashboard card the integration ships (frontend/), with node's own
+  # test runner: no packages to install.
+  card-tests:
+    name: Dashboard card tests (node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run card tests
+        run: node --test tests/frontend/card.test.mjs
+
   # Pure parser unit tests — no HA, no wradlib, no network.
   parser-tests:
     name: Parser unit tests
