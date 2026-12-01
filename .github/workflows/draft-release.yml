@@ -1,0 +1,67 @@
+name: Draft release
+
+# Drafts the GitHub release for the version in manifest.json as soon as that
+# version reaches main, so raising the version is all a release takes.
+#
+# The draft is tagged and titled with the version, marked as pre-release for
+# betas (b, rc, a), and lists the commits on main since the previous release.
+# It stays a draft: publish it under Releases, or run "Release asset" with its
+# tag, which attaches dwd_precipitation.zip first and then publishes it
+# (HACS installs from that zip). A version that already has a release, draft
+# or published, is left alone.
+
+on:
+  push:
+    branches: [main]
+    paths: [custom_components/dwd_precipitation/manifest.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: draft-release
+
+jobs:
+  draft:
+    name: Draft the release of the manifest version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Read the version
+        id: version
+        run: echo "version=$(jq -r .version custom_components/dwd_precipitation/manifest.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Draft the release unless the version has one
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # The REST list includes drafts, whose tag does not exist yet.
+          if gh api "repos/$GH_REPO/releases" --paginate --jq '.[].tag_name' | grep -Fqx "$VERSION"; then
+            echo "::notice::$VERSION already has a release; nothing to do."
+            exit 0
+          fi
+          prerelease=""
+          case "$VERSION" in *a[0-9]*|*b[0-9]*|*rc[0-9]*) prerelease="--prerelease" ;; esac
+          previous=$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)
+          {
+            echo "## Changes"
+            echo
+            if [ -n "$previous" ]; then
+              git log --first-parent --no-merges --format='- %s (%h)' "$previous..HEAD"
+              echo
+              echo "**Full Changelog**: https://github.com/$GH_REPO/compare/$previous...$VERSION"
+            else
+              git log --first-parent --no-merges --format='- %s (%h)' -n 30 HEAD
+            fi
+          } > notes.md
+          gh release create "$VERSION" --draft $prerelease --target "$GITHUB_SHA" \
+            --title "$VERSION" --notes-file notes.md
+          echo "::notice::Draft $VERSION created. Publish it under Releases, or run 'Release asset' with tag $VERSION."
