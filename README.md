@@ -60,11 +60,10 @@ The [entity overview](https://hoffmann77.github.io/ha-dwd-precipitation/entities
 
 ## Blueprint and dashboard tile
 
-Three ready-made building blocks for the rain warnings live in this repository; their texts are in German:
+Two ready-made building blocks for the rain warnings live in this repository (the blueprint's texts are in German, the card speaks German and English):
 
 - **Blueprint "DWD Regenwarnung"** ([`blueprints/automation/dwd/dwd_regenwarnung.yaml`](blueprints/automation/dwd/dwd_regenwarnung.yaml)): reports each rain event once, as a notification and as a voice announcement, each with its own time window and minimum intensity (mm/h), for example to keep drizzle out of announcements. The texts ("In 20 Minuten beginnt leichter Regen für 35 Minuten.") can be changed. Import the file under **Settings > Automations & Scenes > Blueprints > Import blueprint** and pick the location's "Rain warning" sensor (or a warning's "Rain warning status" sensor).
-- **Dashboard tile** ([`dashboards/dwd_regenwarnung_kachel.yaml`](dashboards/dwd_regenwarnung_kachel.yaml)): shows the next rain as text and the two-hour forecast as a colour gradient. Needs [Mushroom](https://github.com/piitaya/lovelace-mushroom) and [card-mod](https://github.com/thomasloven/lovelace-card-mod); put your warning's status sensor in the `entity:` line.
-- **Dashboard card, built in** (`custom:dwd-rain-warning-card`): the same tile without Mushroom or card-mod. The integration ships and loads it itself, so after a restart it is in the card picker as *DWD Regenwarnung*; nothing to install from HACS:
+- **Dashboard card "DWD Regenwarnung"** (`custom:dwd-rain-warning-card`): shows the next rain as text and the two-hour forecast as a colour gradient behind it. The integration ships and loads it itself, so after a restart it is in the card picker; nothing else to install:
   ```yaml
   type: custom:dwd-rain-warning-card
   entity: sensor.home_rain_warning   # or a warning's ..._rain_warning_status

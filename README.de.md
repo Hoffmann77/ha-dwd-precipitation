@@ -63,11 +63,10 @@ Die [Entitätsübersicht](https://hoffmann77.github.io/ha-dwd-precipitation/de/e
 
 ## Blueprint und Dashboard-Kachel
 
-Für die Regenwarnungen gibt es drei fertige Bausteine in diesem Repository:
+Für die Regenwarnungen gibt es zwei fertige Bausteine in diesem Repository:
 
 - **Blueprint „DWD Regenwarnung“** ([`blueprints/automation/dwd/dwd_regenwarnung.yaml`](blueprints/automation/dwd/dwd_regenwarnung.yaml)): meldet jedes Regenereignis einmal, als Benachrichtigung und als Sprachdurchsage, mit eigenem Zeitfenster und eigener Mindestintensität (mm/h) je Weg, zum Beispiel um Niesel von Durchsagen auszunehmen. Die Texte wie „In 20 Minuten beginnt leichter Regen für 35 Minuten.“ sind anpassbar. Importiere die Datei unter **Einstellungen > Automationen & Szenen > Blueprints > Blueprint importieren** und wähle den Sensor „Regenwarnung“ des Orts (oder „Regenwarnung Status“ einer selbst angelegten Warnung).
-- **Dashboard-Kachel** ([`dashboards/dwd_regenwarnung_kachel.yaml`](dashboards/dwd_regenwarnung_kachel.yaml)): zeigt den nächsten Regen als Text und die Vorhersage der nächsten zwei Stunden als Farbverlauf. Benötigt [Mushroom](https://github.com/piitaya/lovelace-mushroom) und [card-mod](https://github.com/thomasloven/lovelace-card-mod); in der Zeile `entity:` den Status-Sensor deiner Warnung eintragen.
-- **Dashboard-Karte, eingebaut** (`custom:dwd-rain-warning-card`): dieselbe Kachel ohne Mushroom und card-mod. Die Integration bringt sie mit und lädt sie selbst, nach einem Neustart steht sie in der Kartenauswahl als *DWD Regenwarnung*; nichts aus HACS nötig:
+- **Dashboard-Karte „DWD Regenwarnung“** (`custom:dwd-rain-warning-card`): zeigt den nächsten Regen als Text und die Vorhersage der nächsten zwei Stunden als Farbverlauf dahinter. Die Integration bringt sie mit und lädt sie selbst, nach einem Neustart steht sie in der Kartenauswahl; sonst ist nichts zu installieren:
   ```yaml
   type: custom:dwd-rain-warning-card
   entity: sensor.home_rain_warning   # oder ..._rain_warning_status einer Warnung
