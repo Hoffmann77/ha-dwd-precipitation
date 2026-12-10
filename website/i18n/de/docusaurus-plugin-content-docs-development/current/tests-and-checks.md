@@ -78,7 +78,7 @@ aus echten Dateien neu erzeugt werden.
 | `ha-compat.yml` | wöchentlich | die Stufe integration gegen das neueste und das Dev-Test-Harness von Home Assistant |
 | `hassfest.yaml`, `validate.yaml` | Pushes, PRs, täglich | Validierung des Home-Assistant-Manifests und für HACS |
 | `release-delay.yml` | zeitgesteuert | prüft das `RELEASE_DELAY` jedes Produkts gegen die tatsächliche Veröffentlichung des DWD |
-| `release-drafter.yml` | Pushes auf main, PRs | entwirft die nächsten Release Notes |
+| `draft-release.yml` | Pushes auf main, die manifest.json ändern | entwirft das Release der neuen Version |
 
 ### Live-wradlib-Vergleich für deine eigenen Orte {#live-wradlib-comparison-for-your-own-places}
 
