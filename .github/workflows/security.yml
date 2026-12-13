@@ -1,0 +1,52 @@
+name: Security
+
+# Runs on every push and pull request, every Monday and by hand (Actions > Security > Run workflow):
+# - gitleaks: passwords, tokens and keys in the commits (on schedule and by hand: the whole history)
+# - zizmor: weaknesses in the GitHub Actions workflows (results under Security > Code scanning)
+# Python and JavaScript are checked by CodeQL (repository settings, see below), the Python
+# dependencies by Dependabot.
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gitleaks:
+    name: Secrets (gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLEAKS_ENABLE_COMMENTS: false   # no comments on pull requests (needs no write permission)
+
+  zizmor:
+    name: Workflows (zizmor)
+    runs-on: ubuntu-latest
+    # pull requests from forks get a read-only token and can not upload results
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2

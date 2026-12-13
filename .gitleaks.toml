@@ -1,0 +1,8 @@
+# gitleaks: the default rules plus exceptions for this repository
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Names of the sensors (entity description keys like radvor_peak_1h_120) are no secrets"
+regexTarget = "match"
+regexes = ['''key\s*==?\s*"radvor_[a-z0-9_]+"''']
