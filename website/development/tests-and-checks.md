@@ -73,7 +73,7 @@ regenerate the real-file fixtures.
 | `ha-compat.yml` | weekly | the integration tier against the latest and dev Home Assistant test harness |
 | `hassfest.yaml`, `validate.yaml` | pushes, PRs, daily | Home Assistant manifest and HACS validation |
 | `release-delay.yml` | scheduled | checks each product's `RELEASE_DELAY` against DWD's actual publication |
-| `release-drafter.yml` | pushes to main, PRs | drafts the next release notes |
+| `draft-release.yml` | pushes to main that change manifest.json | drafts the release of the new version |
 
 ### Live wradlib comparison for your own places
 

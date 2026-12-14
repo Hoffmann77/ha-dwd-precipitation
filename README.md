@@ -46,16 +46,29 @@
 
 All entities belong to one **DWD Precipitation** device per configured location (rain warnings are a device each):
 
-- **Radar nowcast, every 5 minutes:** Precipitation last 60 min, next 60 min, next 60–120 min and next 120 min; Precipitation intensity now; Peak intensity next 60 min, next 60–120 min and next 120 min; Peak hourly precipitation next 120 min; Precipitation start and end; Precipitation expected; Precipitation type now
+- **Radar nowcast, every 5 minutes:** Precipitation last 60 min, next 60 min, next 60–120 min and next 120 min; Precipitation intensity now; Peak intensity next 60 min, next 60–120 min and next 120 min; Peak hourly precipitation next 120 min; Precipitation start and end; Nearest precipitation (distance, direction and whether it is heading your way) and Precipitation start nearby; Precipitation expected; Precipitation type now
 - **Gauge-adjusted analyses, hourly and daily:** Precipitation previous hour, last 24h and yesterday
 - **For statistics:** Precipitation total and Precipitation total daily
 - **Timespan without precipitation**, and the optional **Rain events** and **Hourly precipitation history** sensors for blueprints
-- **Rain warnings** you add yourself, each a device of its own with an on/off and a status entity
+- **Rain warning** of the location, built in: a status sensor without minimums and a lead-time slider, ready for the blueprint
+- **Rain warnings** you add yourself, each a device of its own with an on/off and a status entity and a lead-time slider. The status gives the event's start, end and expected precipitation type (estimated from within 5 km on the side the rain comes from, before it arrives)
 
 The [entity overview](https://hoffmann77.github.io/ha-dwd-precipitation/entities/overview) lists every entity with its id, unit and update interval.
 
 > [!NOTE]
 > Upgrading from a version before 2026.11.0? Several entities were renamed, and existing installs keep their old entity ids. See [Upgrading](https://hoffmann77.github.io/ha-dwd-precipitation/help/upgrading).
+
+## Blueprint and dashboard tile
+
+Two ready-made building blocks for the rain warnings live in this repository (the blueprint's texts are in German, the card speaks German and English):
+
+- **Blueprint "DWD Regenwarnung"** ([`blueprints/automation/dwd/dwd_regenwarnung.yaml`](blueprints/automation/dwd/dwd_regenwarnung.yaml)): reports each rain event once, as a notification and as a voice announcement, each with its own time window and minimum intensity (mm/h), for example to keep drizzle out of announcements. The texts ("In 20 Minuten beginnt leichter Regen für 35 Minuten.") can be changed. Import the file under **Settings > Automations & Scenes > Blueprints > Import blueprint** and pick the location's "Rain warning" sensor (or a warning's "Rain warning status" sensor).
+- **Dashboard card "DWD Regenwarnung"** (`custom:dwd-rain-warning-card`): shows the next rain as text and the two-hour forecast as a colour gradient behind it. The integration ships and loads it itself, so after a restart it is in the card picker; nothing else to install:
+  ```yaml
+  type: custom:dwd-rain-warning-card
+  entity: sensor.home_rain_warning   # or a warning's ..._rain_warning_status
+  # forecast_entity: binary_sensor.home_precipitation_expected   # found by itself
+  ```
 
 ## Screenshots
 
