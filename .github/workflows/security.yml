@@ -34,6 +34,7 @@ jobs:
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GITLEAKS_VERSION: 8.30.0          # the action defaults to 8.24.3, which ignores [[allowlists]] in .gitleaks.toml
           GITLEAKS_ENABLE_COMMENTS: false   # no comments on pull requests (needs no write permission)
 
   zizmor:
