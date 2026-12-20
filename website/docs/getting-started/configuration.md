@@ -192,8 +192,9 @@ and collapsed otherwise.
 Adds the [`Hourly precipitation history`](../entities/hourly-history.md)
 sensor, for blueprints that warn about long-lasting rain or report how much
 fell. Off by default. While it is on, the integration keeps the past hours on
-disk. Turning it off removes the sensor and deletes them, so turning it on
-again starts fresh.
+disk, and adds the [rolling totals](../entities/hourly-history.md#rolling-totals)
+`Precipitation last 2h` to `last 72h` for the windows it keeps. Turning it off
+removes the sensors and deletes the hours, so turning it on again starts fresh.
 
 ### Hours to keep {#hourly-history-hours}
 

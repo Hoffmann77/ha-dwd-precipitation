@@ -76,7 +76,7 @@
               "hourly_history_fetch": "Fehlende Daten beim DWD abrufen"
             },
             "data_description": {
-              "hourly_history": "Für Blueprints, die vor lang anhaltendem Regen warnen oder berichten, wie viel gefallen ist. Solange er eingeschaltet ist, speichert die Integration eine kleine Aufzeichnung der vergangenen Stunden. [Mehr zum Sensor]({docs_url}/de/entities/hourly-history)",
+              "hourly_history": "Für Blueprints, die vor lang anhaltendem Regen warnen oder berichten, wie viel gefallen ist. Solange er eingeschaltet ist, speichert die Integration eine kleine Aufzeichnung der vergangenen Stunden und legt die Summen „Niederschlag letzte 2h“ bis „letzte 72h“ für die gespeicherten Zeiträume an. [Mehr zum Sensor]({docs_url}/de/entities/hourly-history)",
               "hourly_history_hours": "72 deckt den längsten Zeitraum ab, den die Dauerregen-Warnungen des DWD betrachten. Der DWD hält nur die letzten 48 Stunden bereit; ältere Stunden, die verpasst wurden, während Home Assistant aus war, bleiben daher fehlend.",
               "hourly_history_fetch": "Stunden, die verpasst wurden, während Home Assistant aus war, werden beim DWD abgerufen, je etwa 30 KB, bis zu 48 Stunden zurück. Ausgeschaltet werden nur Stunden gespeichert, die die Integration ohnehin liest. Mit dem Sensor „Regenereignisse“ werden auch seine Radarschritte seit der neuesten Stunde abgerufen. [Mehr]({docs_url}/de/entities/hourly-history#missing-hours)"
             }
@@ -193,6 +193,30 @@
       },
       "precipitation_last_24h": {
         "name": "Niederschlag letzte 24h"
+      },
+      "precipitation_last_2h": {
+        "name": "Niederschlag letzte 2h"
+      },
+      "precipitation_last_3h": {
+        "name": "Niederschlag letzte 3h"
+      },
+      "precipitation_last_6h": {
+        "name": "Niederschlag letzte 6h"
+      },
+      "precipitation_last_9h": {
+        "name": "Niederschlag letzte 9h"
+      },
+      "precipitation_last_12h": {
+        "name": "Niederschlag letzte 12h"
+      },
+      "precipitation_last_36h": {
+        "name": "Niederschlag letzte 36h"
+      },
+      "precipitation_last_48h": {
+        "name": "Niederschlag letzte 48h"
+      },
+      "precipitation_last_72h": {
+        "name": "Niederschlag letzte 72h"
       },
       "precipitation_yesterday": {
         "name": "Niederschlag gestern"

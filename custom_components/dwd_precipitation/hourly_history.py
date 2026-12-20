@@ -330,6 +330,24 @@ class HourlyHistory:
                 out["missing"].append(iso(t))
         return out
 
+    def total(self, end: datetime | None, hours: int) -> float | None:
+        """Return the rain of the ``hours`` RW hours ending ``end`` (mm).
+
+        None unless every one of them is held with data: a total with a gap
+        would read as less rain than fell, so it is unknown instead.
+
+        """
+        if end is None or self.state is None:
+            return None
+        held = self.state.hours
+        amounts = [held.get(t) for t in hour_window(self.grid, end, hours)]
+        total = 0.0
+        for mm in amounts:
+            if mm is None:
+                return None
+            total += mm
+        return round(total, 2)
+
     def newest_held(self) -> datetime | None:
         """Return the end of the newest hour held; None before the first."""
         if self.state is None or not self.state.hours:

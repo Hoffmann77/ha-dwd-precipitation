@@ -206,8 +206,11 @@ Fügt den Sensor
 [`Stündlicher Niederschlagsverlauf`](../entities/hourly-history.md) hinzu,
 für Blueprints, die vor lang anhaltendem Regen warnen oder berichten, wie viel
 gefallen ist. Standardmäßig aus. Solange er an ist, speichert die Integration
-die vergangenen Stunden auf der Festplatte. Ausschalten entfernt den Sensor
-und löscht sie, sodass ein erneutes Einschalten frisch beginnt.
+die vergangenen Stunden auf der Festplatte und legt die
+[gleitenden Summen](../entities/hourly-history.md#rolling-totals)
+`Niederschlag letzte 2h` bis `letzte 72h` für die gespeicherten Zeiträume an.
+Ausschalten entfernt die Sensoren und löscht die Stunden, sodass ein erneutes
+Einschalten frisch beginnt.
 
 ### Gespeicherte Stunden {#hourly-history-hours}
 

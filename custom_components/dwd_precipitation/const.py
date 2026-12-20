@@ -150,6 +150,11 @@ CONF_HOURLY_HISTORY = "hourly_history"
 # store. Off by default: its hours are for blueprints, like the Rain events.
 DEFAULT_HOURLY_HISTORY = False
 
+# The rolling totals built from the hourly history ("Precipitation last
+# <N>h"), in hours. 24 is missing on purpose: "Precipitation last 24h" is
+# SF's. A window longer than hourly_history_hours gets no sensor.
+ROLLING_TOTAL_HOURS = (2, 3, 6, 9, 12, 36, 48, 72)
+
 CONF_HOURLY_HISTORY_HOURS = "hourly_history_hours"
 
 # How many RW hours the history holds, ending at the newest one due. 72 is the

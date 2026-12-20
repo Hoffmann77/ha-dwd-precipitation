@@ -366,3 +366,104 @@ async def test_the_totals_backfill_reads_held_hours(make_entry, hass: HomeAssist
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
+
+# ---------------------------------------------------------------------------
+# The rolling totals summed from it
+# ---------------------------------------------------------------------------
+
+
+def _rolling_state(hass: HomeAssistant, entry, hours: int):
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, unique_id_for(entry.entry_id, f"radolan_rw_last_{hours}h")
+    )
+    return entity_id, (hass.states.get(entity_id) if entity_id else None)
+
+
+@pytest.mark.asyncio
+async def test_a_total_needs_every_hour_of_its_window(make_coordinator) -> None:
+    rw = make_coordinator(RadolanRW, {**ON, "hourly_history_hours": 6, "hourly_history_fetch": False})
+    history = rw.history
+    history.state = HourlyHistoryState({T: 1.0, T - HOUR: 0.25, T - 2 * HOUR: None})
+
+    assert history.total(T, 1) == approx(1.0)
+    assert history.total(T, 2) == approx(1.25)
+    # No data for the cell in one hour, or an hour not held: unknown, not less.
+    assert history.total(T, 3) is None
+    assert history.total(T - HOUR, 1) == approx(0.25)
+    assert history.total(T, 4) is None
+    assert history.total(None, 2) is None
+
+
+@pytest.mark.asyncio
+async def test_the_totals_sum_the_hours_ending_at_the_newest(
+    make_entry, hass: HomeAssistant, freezer, hass_storage
+) -> None:
+    freezer.move_to("2026-11-17 12:30:00+00:00")
+    entry = make_entry({**ON, "hourly_history_hours": 6, "hourly_history_fetch": False})
+    # With RW's 3.2 mm for the hour ending at T, 2h and 3h are complete.
+    _stored(hass_storage, entry, {T - HOUR: 0.4, T - 2 * HOUR: 0.6, T - 4 * HOUR: 1.0})
+    with _patched_products():
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    entity_id, state = _rolling_state(hass, entry, 2)
+    slug = OPT_IN_SINCE_2026_10_0["radolan_rw_last_2h"]
+    assert entity_id == f"sensor.home_{slug}"
+    assert slug not in RELEASED_2026_10_0_IDS.values()
+    assert float(state.state) == approx(3.6)
+    assert state.attributes["unit_of_measurement"] == "mm"
+    assert state.attributes["window_start"] == (T - 2 * HOUR).isoformat()
+    assert state.attributes["window_end"] == T.isoformat()
+    assert float(_rolling_state(hass, entry, 3)[1].state) == approx(4.2)
+    # The hour ending T-3h is missing, so 6h waits for it.
+    assert _rolling_state(hass, entry, 6)[1].state == "unknown"
+    # Windows longer than the hours kept get no sensor.
+    for hours in (9, 12, 36, 48, 72):
+        assert _rolling_state(hass, entry, hours)[0] is None
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+async def test_the_totals_go_with_the_history(make_entry, hass: HomeAssistant, freezer) -> None:
+    freezer.move_to("2026-11-17 12:30:00+00:00")
+    entry = make_entry({**ON, "hourly_history_fetch": False})
+    with _patched_products():
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    # The default 72 hours hold every window.
+    for hours in (2, 3, 6, 9, 12, 36, 48, 72):
+        assert _rolling_state(hass, entry, hours)[0] is not None, hours
+
+    with _patched_products():
+        hass.config_entries.async_update_entry(entry, options={"hourly_history": False})
+        await hass.async_block_till_done()
+
+    for hours in (2, 3, 6, 9, 12, 36, 48, 72):
+        assert _rolling_state(hass, entry, hours)[0] is None, hours
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+async def test_a_filled_hour_completes_a_total_at_once(
+    make_entry, hass: HomeAssistant, freezer, hass_storage
+) -> None:
+    """Hours fetched in the background arrive without an RW update."""
+    freezer.move_to("2026-11-17 12:30:00+00:00")
+    entry = make_entry({**ON, "hourly_history_hours": 3, "hourly_history_fetch": False})
+    with _patched_products():
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert _rolling_state(hass, entry, 2)[1].state == "unknown"
+
+    await entry.runtime_data.coordinators["rw"].history.async_record(T - HOUR, 0.8)
+    await hass.async_block_till_done()
+
+    assert float(_rolling_state(hass, entry, 2)[1].state) == approx(4.0)
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()

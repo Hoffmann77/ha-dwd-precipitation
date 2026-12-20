@@ -97,6 +97,30 @@ die nach der neuesten Stunde verpasst wurden (etwa während eines Neustarts).
 Schritte in `measured` vor der neuesten Stunde können `null` bleiben; die
 Stunde deckt sie ab.
 
+## Gleitende Summen {#rolling-totals}
+
+Mit eingeschaltetem Verlauf legt die Integration außerdem eine Summe für jeden
+der Zeiträume 2, 3, 6, 9, 12, 36, 48 und 72 Stunden an, den der Verlauf
+speichert: `Niederschlag letzte 2h` (`sensor.<name>_precipitation_last_2h`)
+bis `Niederschlag letzte 72h`. Steht *Gespeicherte Stunden* zum Beispiel auf
+12, bekommst du die Summen bis `letzte 12h`. `letzte 24h` ist nicht dabei:
+das ist die eigene 24-Stunden-Analyse des DWD,
+[`Niederschlag letzte 24h`](radolan.md).
+
+Jede Summe ist der Regen so vieler Uhrstunden bis zur neuesten gespeicherten
+Stunde, in mm. Sie ist `unknown` („Unbekannt“), bis jede Stunde ihres
+Zeitraums mit Daten gespeichert ist, denn eine Summe mit Lücke würde weniger
+Regen zeigen, als gefallen ist. Nach dem Einschalten füllen sich die Summen,
+sobald die fehlenden Stunden abgerufen sind; ohne *Fehlende Daten beim DWD
+abrufen* füllt sich ein Zeitraum erst mit den vergehenden Stunden.
+
+| Attribut | Bedeutung |
+|----------|-----------|
+| `window_start` / `window_end` | Beginn und Ende der summierten Stunden, ISO-8601 UTC |
+
+Wie `Niederschlag vorige Stunde` wird eine Summe `unavailable` („Nicht
+verfügbar“), wenn die neueste Stunde des DWD überfällig ist.
+
 ## Beispiel: der Regen der letzten 6 Stunden {#example-the-rain-of-the-last-6-hours}
 
 ```jinja
@@ -106,4 +130,4 @@ Stunde deckt sie ab.
 ```
 
 Prüfe zusätzlich `missing`, wenn das Ergebnis alle sechs Stunden abdecken
-muss.
+muss, oder nimm [`Niederschlag letzte 6h`](#rolling-totals), der beides tut.

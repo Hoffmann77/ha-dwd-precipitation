@@ -35,6 +35,7 @@ from .const import (
     KEY_NEXT_120,
     KEY_PRECIPITATION_TYPE,
     KEY_PRECIPITATION_TYPE_NEARBY,
+    ROLLING_TOTAL_HOURS,
     RW_KEPT,
     RW_SLIDING_KEY,
     START_END_MODE_DURATION,
@@ -171,6 +172,20 @@ HOURLY_HISTORY_SENSOR = SensorEntityDescription(
     icon="mdi:chart-bar",
     device_class=SensorDeviceClass.TIMESTAMP,
     entity_category=EntityCategory.DIAGNOSTIC,
+)
+
+
+# Rolling totals over the hourly history's RW hours, one per window. They
+# exist with the history only, and only for windows it holds.
+ROLLING_TOTAL_SENSORS = tuple(
+    PrecipitationSensorEntityDescription(
+        key=f"radolan_rw_last_{hours}h",
+        translation_key=f"precipitation_last_{hours}h",
+        **_MM,
+        product_key="rw",
+        sub_key=KEY_AMOUNT,
+    )
+    for hours in ROLLING_TOTAL_HOURS
 )
 
 
@@ -516,16 +531,18 @@ async def async_setup_entry(
             _remove_sensor(hass, entry, key)
 
     # The hourly history is opt-in too, and goes with its option likewise.
+    # So do the rolling totals summed from it, each only for a window it holds.
     rw = coordinators.get("rw")
     history = getattr(rw, "history", None)
     if rw is not None and isinstance(history, HourlyHistory):
         entities.append(HourlyHistorySensor(rw, history))
     else:
-        registry = er.async_get(hass)
-        if entity_id := registry.async_get_entity_id(
-            "sensor", DOMAIN, unique_id_for(entry.entry_id, HOURLY_HISTORY_SENSOR.key)
-        ):
-            registry.async_remove(entity_id)
+        _remove_sensor(hass, entry, HOURLY_HISTORY_SENSOR.key)
+    for hours, description in zip(ROLLING_TOTAL_HOURS, ROLLING_TOTAL_SENSORS):
+        if rw is not None and isinstance(history, HourlyHistory) and hours <= history.hours_kept:
+            entities.append(RollingTotalSensor(rw, description, history, hours))
+        else:
+            _remove_sensor(hass, entry, description.key)
 
     # Changing the source reloads the entry, so binding once at setup is enough.
     # The unique id does not depend on it, so the entity and its persisted
@@ -749,6 +766,65 @@ class HourlyHistorySensor(DwdCoordinatorEntity, SensorEntity):
         sensor's backfill) arrive without an RW update.
 
         """
+        await super().async_added_to_hass()
+        await self._history.async_state()
+        self.async_on_remove(self._history.async_add_listener(self.async_write_ha_state))
+
+
+class RollingTotalSensor(DwdCoordinatorEntity, SensorEntity):
+    """The rain of the last ``hours`` RW hours, summed from the hourly history.
+
+    The window ends at the newest hour held (the hour "Precipitation previous
+    hour" shows once it is published) and is unknown until every hour in it
+    is held with data. Available like the other RW sensors: a total that is
+    an hour behind is misreported rather than merely old.
+
+    """
+
+    entity_description: PrecipitationSensorEntityDescription
+
+    # The window moves every hour; it follows from the state's time.
+    _unrecorded_attributes = frozenset({"window_start", "window_end"})
+
+    def __init__(
+        self,
+        coordinator: BaseProductUpdateCoordinator,
+        description: PrecipitationSensorEntityDescription,
+        history: HourlyHistory,
+        hours: int,
+    ) -> None:
+        """Bind the sensor to RW, whose updates it follows, and to its history."""
+        super().__init__(coordinator, description)
+        self._history = history
+        self._hours = hours
+
+    def _end(self) -> datetime | None:
+        """Return the end of the newest hour held, up to the newest one due."""
+        rw = self.coordinator
+        return self._history.newest(rw.grid.at_or_before(dt_util.utcnow() - rw.release_delay))
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the window's rain in mm; unknown while an hour is missing."""
+        return self._history.total(self._end(), self._hours)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the window the total covers (UTC)."""
+        if (end := self._end()) is None:
+            return {"window_start": None, "window_end": None}
+        return {
+            "window_start": iso(end - self._hours * self.coordinator.RELEASE_INTERVAL),
+            "window_end": iso(end),
+        }
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Opt in to HA renaming the entity id in place (2026.11+)."""
+        super().async_entity_id_changed(old_entity_id)
+
+    async def async_added_to_hass(self) -> None:
+        """Load the history, and show hours that join between RW updates."""
         await super().async_added_to_hass()
         await self._history.async_state()
         self.async_on_remove(self._history.async_add_listener(self.async_write_ha_state))

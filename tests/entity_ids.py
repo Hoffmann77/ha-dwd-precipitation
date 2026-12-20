@@ -58,6 +58,14 @@ NEW_SINCE_2026_10_0 = {
 # install does not get them unless it turns them on. No released id is theirs.
 OPT_IN_SINCE_2026_10_0 = {
     "radolan_rw_history": "hourly_precipitation_history",
+    "radolan_rw_last_2h": "precipitation_last_2h",
+    "radolan_rw_last_3h": "precipitation_last_3h",
+    "radolan_rw_last_6h": "precipitation_last_6h",
+    "radolan_rw_last_9h": "precipitation_last_9h",
+    "radolan_rw_last_12h": "precipitation_last_12h",
+    "radolan_rw_last_36h": "precipitation_last_36h",
+    "radolan_rw_last_48h": "precipitation_last_48h",
+    "radolan_rw_last_72h": "precipitation_last_72h",
 }
 
 # Added since 2026.10.0: one pair per rain-warning subentry, on the warning's

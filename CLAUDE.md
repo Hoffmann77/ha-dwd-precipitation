@@ -912,6 +912,12 @@ keeps, for blueprints that sum rain over many hours (ADR 0014):
   (`None`: no data for the cell); `missing` lists the rest; `hours_kept`.
   The state is the newest hour held. Always available: the hours held stay
   valid while DWD is late. All three attributes are unrecorded.
+- **Rolling totals.** `RollingTotalSensor` (keys `radolan_rw_last_<N>h`,
+  `ROLLING_TOTAL_HOURS` in `const.py`, no 24: that is SF's) sums the N hours
+  ending at the newest hour held (`HourlyHistory.total`), `None` while any
+  is missing or without data. Only with the history, and only for N up to
+  `hourly_history_hours`; the others are removed from the registry.
+  Availability is RW's (`data_is_reportable`), unlike the history sensor.
 - **Persistence.** One `Store` per entry (`hourly_history_store()`), on the
   entry's `SaveDeadline`, written 10 s after a fill round that added hours,
   at unload, and deleted in `async_remove_entry`. A store that cannot be read
