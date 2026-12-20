@@ -5,7 +5,10 @@ name: Docs deploy
 # the latest release, so it deploys when a release is published; run it by
 # hand to republish a docs-only fix (pick the release tag, or main).
 #
-# Needs Settings -> Pages -> Source: "GitHub Actions".
+# Needs Settings -> Pages -> Source: "GitHub Actions". Runs only in the
+# repository whose site it is: a fork without Pages would fail at
+# configure-pages ("Get Pages site failed"), and its docs links point to
+# that site anyway (manifest "documentation").
 
 on:
   release:
@@ -23,6 +26,7 @@ concurrency:
 jobs:
   build:
     name: Build docs
+    if: github.repository == 'Hoffmann77/ha-dwd-precipitation'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
