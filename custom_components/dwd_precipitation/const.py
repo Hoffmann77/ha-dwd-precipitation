@@ -225,3 +225,10 @@ KEY_PRECIPITATION_TYPE_NEARBY = "precipitation_type_nearby"
 NEARBY_RADIUS_M = 5000.0
 # HymecNG classes that are actual precipitation (drizzle .. large_hail).
 NEARBY_CLASSES = range(2, len(PRECIP_TYPE_BY_INDEX))
+
+
+# The states of "Precipitation outlook".
+OUTLOOK_NOW = "now"
+OUTLOOK_EXPECTED = "expected"
+OUTLOOK_NONE_EXPECTED = "none_expected"
+OUTLOOK_STATES = [OUTLOOK_NOW, OUTLOOK_EXPECTED, OUTLOOK_NONE_EXPECTED]

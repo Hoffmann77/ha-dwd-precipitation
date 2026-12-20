@@ -63,6 +63,9 @@ from .const import (
     AREA_TRACK_LEADS,
     AREA_TRACK_RADIUS_M,
     KEY_AMOUNT,
+    OUTLOOK_EXPECTED,
+    OUTLOOK_NONE_EXPECTED,
+    OUTLOOK_NOW,
     KEY_LAST_60,
     KEY_NEXT_60,
     KEY_NEXT_60_120,
@@ -780,7 +783,26 @@ def _rv_timing(series: _RvSeries, threshold_mmh: float, end_algorithm: str) -> _
         # The rain-expected flag owns the raw forecast curve: the full 25-point
         # 5-minute series, which the binary sensor surfaces.
         "rain_within_2h": (start_in is not None, series.metadata(LEADS, samples=series.samples())),
+        "outlook": (_outlook(series.values, start_in), timing),
     }
+
+
+def _outlook(values: list[float | None], start_in: int | None) -> str | None:
+    """Return whether rain falls now, is expected, or none is expected.
+
+    ``start_in`` is the detected start (0: raining now). "none_expected" needs
+    every one of the 25 steps with data: a step without data could hold the
+    rain, so the outlook is then unknown (None) rather than dry. Rain after
+    such a gap is still "expected".
+
+    """
+    if start_in == 0:
+        return OUTLOOK_NOW
+    if start_in is not None:
+        return OUTLOOK_EXPECTED
+    if all(value is not None for value in values):
+        return OUTLOOK_NONE_EXPECTED
+    return None
 
 
 def _rv_area(

@@ -278,6 +278,14 @@
       "timespan_without_precipitation": {
         "name": "Zeitraum ohne Niederschlag"
       },
+      "precipitation_outlook": {
+        "name": "Niederschlagsausblick",
+        "state": {
+          "now": "Niederschlag jetzt",
+          "expected": "Niederschlag erwartet",
+          "none_expected": "Kein Niederschlag erwartet"
+        }
+      },
       "precipitation_type_now": {
         "name": "Niederschlagsart aktuell",
         "state": {

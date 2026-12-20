@@ -185,6 +185,27 @@ A template that sums the forecast rain of the next 30 minutes:
    | map(attribute='value') | reject('none') | sum | round(2) }}
 ```
 
+## Precipitation outlook
+
+**Precipitation outlook** sums up the forecast in one state, from the same
+detection as `Precipitation start`:
+
+| State | Meaning |
+|-------|---------|
+| `now` | Precipitation now: rain in the latest analysis |
+| `expected` | Precipitation expected: dry now, rain forecast within two hours |
+| `none_expected` | No precipitation expected: every step of the forecast has data, and none has rain |
+
+It is `unknown` when no rain is forecast but a step has no data for your
+location, since that step could hold rain. Rain after such a step is still
+`expected`. It uses the same
+[*Only count rain heavier than*](../getting-started/configuration.md#rain-detection-threshold)
+setting.
+
+When rain starts is `Precipitation start`; set
+[*Show start and end as*](../getting-started/configuration.md#start-and-end-format)
+to minutes for a countdown.
+
 ## Good to know
 
 - **Radar only**, like RS: the values can differ from a rain gauge and from

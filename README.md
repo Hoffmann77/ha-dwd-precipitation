@@ -46,7 +46,7 @@
 
 All entities belong to one **DWD Precipitation** device per configured location (rain warnings are a device each):
 
-- **Radar nowcast, every 5 minutes:** Precipitation last 60 min, next 60 min, next 60–120 min and next 120 min; Precipitation intensity now, next 5 min, next 5–10 min and next 10–15 min; Peak intensity next 60 min, next 60–120 min and next 120 min; Peak hourly precipitation next 120 min; Precipitation start and end; Nearest precipitation (distance, direction and whether it is heading your way) and Precipitation start nearby; Precipitation expected; Precipitation type now
+- **Radar nowcast, every 5 minutes:** Precipitation last 60 min, next 60 min, next 60–120 min and next 120 min; Precipitation intensity now, next 5 min, next 5–10 min and next 10–15 min; Peak intensity next 60 min, next 60–120 min and next 120 min; Peak hourly precipitation next 120 min; Precipitation start and end; Nearest precipitation (distance, direction and whether it is heading your way) and Precipitation start nearby; Precipitation expected; Precipitation outlook; Precipitation type now
 - **Gauge-adjusted analyses, hourly and daily:** Precipitation previous hour, last 24h and yesterday
 - **For statistics:** Precipitation total and Precipitation total daily
 - **Timespan without precipitation**, and the optional **Rain events** and **Hourly precipitation history** sensors for blueprints, the latter with rolling totals over the last 2 to 72 hours

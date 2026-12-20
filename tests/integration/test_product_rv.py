@@ -394,3 +394,29 @@ async def test_rv_real_analysis_through_the_fill_path(make_coordinator, kind) ->
     else:
         assert value == pytest.approx(cell["value"], abs=5e-4)
     assert server.whole_downloads == 0
+
+
+@pytest.mark.parametrize(
+    ("rv", "outlook"),
+    [
+        # Raining in the analysis.
+        ({0: 0.2}, "now"),
+        # Dry now, rain at lead 30.
+        ({30: 0.5}, "expected"),
+        # Dry throughout, every step with data.
+        ({}, "none_expected"),
+        # Dry where there is data, but a step without: it could hold rain.
+        ({60: None}, None),
+        # Rain after such a gap is still expected.
+        ({20: None, 40: 0.5}, "expected"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_rv_outlook_says_now_expected_or_none(make_coordinator, rv, outlook) -> None:
+    ts = datetime(2026, 5, 18, 16, 0, tzinfo=timezone.utc)
+    values: dict[int, float | None] = {lead: 0.0 for lead in LEADS}
+    values.update(rv)
+    data, meta = await rv_fetch(make_coordinator, ts, values)
+
+    assert data["outlook"] == outlook
+    assert meta["outlook"].source_timestamp == ts

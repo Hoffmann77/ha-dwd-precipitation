@@ -55,6 +55,7 @@ window ended about 3 to 10 minutes earlier. See
 | Precipitation start | `sensor.<name>_precipitation_start` | time or min | 5 min | [RADVOR RV](radvor-rv.md#precipitation-start-and-end) |
 | Precipitation end | `sensor.<name>_precipitation_end` | time or min | 5 min | [RADVOR RV](radvor-rv.md#precipitation-start-and-end) |
 | Precipitation expected | `binary_sensor.<name>_precipitation_expected` | on/off | 5 min | [RADVOR RV](radvor-rv.md#precipitation-expected) |
+| Precipitation outlook | `sensor.<name>_precipitation_outlook` | state | 5 min | [RADVOR RV](radvor-rv.md#precipitation-outlook) |
 | Precipitation type now | `sensor.<name>_precipitation_type_now` | state | 5 min | [HymecNG](hymecng.md) |
 | Precipitation previous hour | `sensor.<name>_precipitation_previous_hour` | mm | hourly | [RADOLAN](radolan.md) |
 | Precipitation last 24h | `sensor.<name>_precipitation_last_24h` | mm | hourly | [RADOLAN](radolan.md) |

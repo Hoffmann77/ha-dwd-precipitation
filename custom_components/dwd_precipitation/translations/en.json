@@ -278,6 +278,14 @@
       "timespan_without_precipitation": {
         "name": "Timespan without precipitation"
       },
+      "precipitation_outlook": {
+        "name": "Precipitation outlook",
+        "state": {
+          "now": "Precipitation now",
+          "expected": "Precipitation expected",
+          "none_expected": "No precipitation expected"
+        }
+      },
       "precipitation_type_now": {
         "name": "Precipitation type now",
         "state": {

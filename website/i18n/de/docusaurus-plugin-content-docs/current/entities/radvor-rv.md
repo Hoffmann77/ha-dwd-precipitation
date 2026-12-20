@@ -199,6 +199,27 @@ Ein Template, das den vorhergesagten Regen der nächsten 30 Minuten addiert:
    | map(attribute='value') | reject('none') | sum | round(2) }}
 ```
 
+## Niederschlagsausblick {#precipitation-outlook}
+
+**Niederschlagsausblick** fasst die Vorhersage in einem Zustand zusammen, aus
+derselben Erkennung wie `Niederschlagsbeginn`:
+
+| Zustand | Bedeutung |
+|---------|-----------|
+| `now` | Niederschlag jetzt: Regen in der neuesten Analyse |
+| `expected` | Niederschlag erwartet: jetzt trocken, Regen innerhalb von zwei Stunden vorhergesagt |
+| `none_expected` | Kein Niederschlag erwartet: jeder Schritt der Vorhersage hat Daten, und keiner hat Regen |
+
+Er ist `unknown` („Unbekannt“), wenn kein Regen vorhergesagt ist, aber ein
+Schritt keine Daten für deinen Standort hat, denn in diesem Schritt könnte
+Regen liegen. Regen nach einem solchen Schritt ist trotzdem `expected`. Es gilt
+dieselbe Einstellung
+[*Nur Regen zählen, der stärker ist als*](../getting-started/configuration.md#rain-detection-threshold).
+
+Wann der Regen beginnt, zeigt `Niederschlagsbeginn`; stelle
+[*Beginn und Ende anzeigen als*](../getting-started/configuration.md#start-and-end-format)
+auf Minuten für einen Countdown.
+
 ## Gut zu wissen {#good-to-know}
 
 - **Nur Radar**, wie RS: Die Werte können von einem Niederschlagsmesser und

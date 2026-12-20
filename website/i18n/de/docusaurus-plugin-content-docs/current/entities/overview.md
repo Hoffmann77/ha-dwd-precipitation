@@ -61,6 +61,7 @@ erscheint, ist dieses Fenster schon etwa 3 bis 10 Minuten vorbei. Siehe
 | Niederschlagsbeginn | `sensor.<name>_precipitation_start` | Uhrzeit oder min | 5 min | [RADVOR RV](radvor-rv.md#precipitation-start-and-end) |
 | Niederschlagsende | `sensor.<name>_precipitation_end` | Uhrzeit oder min | 5 min | [RADVOR RV](radvor-rv.md#precipitation-start-and-end) |
 | Niederschlag erwartet | `binary_sensor.<name>_precipitation_expected` | an/aus | 5 min | [RADVOR RV](radvor-rv.md#precipitation-expected) |
+| Niederschlagsausblick | `sensor.<name>_precipitation_outlook` | Zustand | 5 min | [RADVOR RV](radvor-rv.md#precipitation-outlook) |
 | Niederschlagsart aktuell | `sensor.<name>_precipitation_type_now` | Zustand | 5 min | [HymecNG](hymecng.md) |
 | Niederschlag vorige Stunde | `sensor.<name>_precipitation_previous_hour` | mm | stündlich | [RADOLAN](radolan.md) |
 | Niederschlag letzte 24h | `sensor.<name>_precipitation_last_24h` | mm | stündlich | [RADOLAN](radolan.md) |

@@ -35,6 +35,7 @@ from .const import (
     KEY_NEXT_120,
     KEY_PRECIPITATION_TYPE,
     KEY_PRECIPITATION_TYPE_NEARBY,
+    OUTLOOK_STATES,
     ROLLING_TOTAL_HOURS,
     RW_KEPT,
     RW_SLIDING_KEY,
@@ -309,6 +310,19 @@ RADVOR_RV_SENSORS = (
 )
 
 
+# Rain now, expected within the forecast, or none expected: one state for
+# dashboards and automations, from the same detection as "Precipitation start".
+RV_OUTLOOK_SENSOR = PrecipitationSensorEntityDescription(
+    key="radvor_rv_precipitation_outlook",
+    translation_key="precipitation_outlook",
+    icon="mdi:weather-partly-rainy",
+    device_class=SensorDeviceClass.ENUM,
+    options=OUTLOOK_STATES,
+    product_key="rv",
+    sub_key="outlook",
+)
+
+
 HYMECNG_SENSORS = (
     PrecipitationSensorEntityDescription(
         key="hymecng_precipitation_type",
@@ -492,6 +506,7 @@ async def async_setup_entry(
         RADVOR_SENSORS
         + RADVOR_RV_SENSORS
         + _rv_timing_sensors(options.start_end_mode)
+        + (RV_OUTLOOK_SENSOR,)
         + (
             _area_sensors(options.start_end_mode)
             if options.neighbourhood_evaluation

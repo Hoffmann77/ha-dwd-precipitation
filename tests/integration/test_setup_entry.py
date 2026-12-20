@@ -75,6 +75,7 @@ RV_DATA = {
     "end_in": 30,
     "end_at": TS,
     "rain_within_2h": True,
+    "outlook": "now",
     "peak_1h": 4.0,
     "area_start_in": 0,
     "area_start_at": TS,
@@ -244,6 +245,9 @@ async def test_rain_expected_follows_rv(make_entry, hass: HomeAssistant) -> None
 
     state = _state_for(hass, entry, "radvor_rv_precipitation_expected_120", "binary_sensor")
     assert state.state == "on"
+    state = _state_for(hass, entry, "radvor_rv_precipitation_outlook")
+    assert state.state == "now"
+    assert state.attributes["options"] == ["now", "expected", "none_expected"]
 
 
 @pytest.mark.asyncio

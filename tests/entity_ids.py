@@ -49,6 +49,7 @@ NEW_SINCE_2026_10_0 = {
     "radvor_rv_intensity_005": "precipitation_intensity_next_5_min",
     "radvor_rv_intensity_010": "precipitation_intensity_next_5_10_min",
     "radvor_rv_intensity_015": "precipitation_intensity_next_10_15_min",
+    "radvor_rv_precipitation_outlook": "precipitation_outlook",
     # The neighbourhood evaluation's, with the ids the fork gave them.
     "radvor_rv_nearest_precipitation": "nearest_precipitation",
     "radvor_rv_area_precipitation_start": "precipitation_start_nearby",
