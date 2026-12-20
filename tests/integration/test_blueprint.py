@@ -106,3 +106,52 @@ async def test_defaults_many_events(hass, freezer):
         hass.states.async_set(S, "dry", DRY); await settle()
         await step(hass, freezer, 30)
         assert len(pn) == i + 1
+
+MEMO = "input_text.rw_memo"
+
+async def restart(hass, sensor_state, sensor_attrs):
+    """What a restart does to the automation: its run is gone, the sensor comes back from unavailable."""
+    for svc in ("turn_off", "turn_on"):   # turn_off stops the running run, as a restart does
+        await hass.services.async_call("automation", svc, {"entity_id": "all"}, blocking=True); await settle()
+    hass.states.async_set(S, "unavailable", {}); await settle()
+    hass.states.async_set(S, sensor_state, sensor_attrs); await settle()
+
+async def setup_with_memory(hass, push_thr=0, ann_thr=0):
+    assert await async_setup_component(hass, "input_text", {"input_text": {"rw_memo": {"max": 100}}})
+    return await setup(hass, push_thr, ann_thr, {"memory": MEMO})
+
+async def test_without_memory_a_restart_reports_again(hass, freezer):
+    push, ann = await setup(hass)
+    hass.states.async_set(S, "soon", attrs(0.3, 20)); await settle()
+    await restart(hass, "soon", attrs(0.3, 15))
+    assert len(push) == 2
+
+async def test_memory_keeps_an_event_reported_across_a_restart(hass, freezer):
+    push, ann = await setup_with_memory(hass)
+    hass.states.async_set(S, "soon", attrs(0.3, 20)); await settle()
+    assert len(push) == 1 and len(ann) == 1
+    assert hass.states.get(MEMO).state in ("e1|pa", "e1|ap")
+    await restart(hass, "rain", attrs(0.3, 0))
+    assert len(push) == 1 and len(ann) == 1
+    # The event ends; after the dry time the memory is free for the next one.
+    hass.states.async_set(S, "dry", DRY); await settle()
+    await step(hass, freezer, 16)
+    assert hass.states.get(MEMO).state == ""
+    hass.states.async_set(S, "soon", {**attrs(0.3, 20), "event_id": "e2"}); await settle()
+    assert len(push) == 2 and len(ann) == 2
+
+async def test_memory_still_sends_what_waited_for_its_intensity(hass, freezer):
+    push, ann = await setup_with_memory(hass, 0, 1.0)
+    hass.states.async_set(S, "soon", attrs(0.1, 20)); await settle()   # 0.6 mm/h: push only
+    assert len(push) == 1 and len(ann) == 0
+    assert hass.states.get(MEMO).state == "e1|p"
+    await restart(hass, "soon", attrs(0.5, 15))   # 3 mm/h now
+    assert len(push) == 1 and len(ann) == 1
+    assert hass.states.get(MEMO).state == "e1|pa"
+
+async def test_memory_of_another_event_does_not_hold_a_new_one(hass, freezer):
+    push, ann = await setup_with_memory(hass)
+    hass.states.async_set(MEMO, "e0|pa")
+    hass.states.async_set(S, "soon", attrs(0.3, 20)); await settle()
+    assert len(push) == 1 and len(ann) == 1
+    assert hass.states.get(MEMO).state in ("e1|pa", "e1|ap")
