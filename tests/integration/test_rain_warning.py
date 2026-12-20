@@ -7,11 +7,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import mock_restore_cache_with_extra_data
 
 from custom_components.dwd_precipitation.const import DOMAIN, SUBENTRY_RAIN_WARNING
 from custom_components.dwd_precipitation.options import (
@@ -608,3 +609,72 @@ async def test_turning_the_location_warning_off_removes_it(make_entry, hass: Hom
 
     assert _location_ids(hass, entry) == (None, None)
     assert entry.runtime_data.default_warning is None
+
+
+# ---------------------------------------------------------------------------
+# on_since: when the warning turned on for its event, across restarts
+
+STATUS = "sensor.home_laundry_rain_warning_status"
+
+
+async def _push_view(hass, entry, view) -> None:
+    """Hand RV a new rain-events view, as a release would."""
+    rv = entry.runtime_data.coordinators["rv"]
+    rv.data.data["rain_events"] = view
+    rv.async_update_listeners()
+    await hass.async_block_till_done()
+
+
+async def test_on_since_holds_for_the_event_and_clears_when_dry(
+    make_entry, hass: HomeAssistant, freezer
+) -> None:
+    freezer.move_to("2026-11-17 12:00:00+00:00")
+    entry = await _set_up(hass, make_entry, [_warning(LAUNDRY, "Laundry")], view=_view(20))
+    assert hass.states.get(STATUS).attributes["on_since"] == "2026-11-17T12:00:00+00:00"
+
+    # The same event, five minutes on and raining now: still the first time.
+    freezer.tick(timedelta(minutes=5))
+    await _push_view(hass, entry, _view(-1, "ongoing"))
+    state = hass.states.get(STATUS)
+    assert state.state == "rain"
+    assert state.attributes["on_since"] == "2026-11-17T12:00:00+00:00"
+
+    # Dry: nothing to be on for.
+    await _push_view(hass, entry, {**_view(20), "events": []})
+    assert hass.states.get(STATUS).attributes["on_since"] is None
+
+    # A new event (another id) starts its own time.
+    freezer.tick(timedelta(minutes=1))
+    view = _view(20)
+    view["events"][0]["id"] = "20261117t1205-0"
+    await _push_view(hass, entry, view)
+    assert hass.states.get(STATUS).attributes["on_since"] == "2026-11-17T12:06:00+00:00"
+
+
+async def test_on_since_survives_a_restart_for_the_same_event(
+    make_entry, hass: HomeAssistant, freezer
+) -> None:
+    freezer.move_to("2026-11-17 12:30:00+00:00")
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State(STATUS, "soon"),
+                {"event_id": "20250601t1200-0", "on_since": "2026-11-17T12:00:00+00:00"},
+            )
+        ],
+    )
+    await _set_up(hass, make_entry, [_warning(LAUNDRY, "Laundry")], view=_view(5))
+    assert hass.states.get(STATUS).attributes["on_since"] == "2026-11-17T12:00:00+00:00"
+
+
+async def test_a_restored_on_since_of_another_event_is_not_used(
+    make_entry, hass: HomeAssistant, freezer
+) -> None:
+    freezer.move_to("2026-11-17 12:30:00+00:00")
+    mock_restore_cache_with_extra_data(
+        hass,
+        [(State(STATUS, "soon"), {"event_id": "other", "on_since": "2026-11-17T12:00:00+00:00"})],
+    )
+    await _set_up(hass, make_entry, [_warning(LAUNDRY, "Laundry")], view=_view(5))
+    assert hass.states.get(STATUS).attributes["on_since"] == "2026-11-17T12:30:00+00:00"

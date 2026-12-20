@@ -24,7 +24,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -60,7 +60,7 @@ from .entity import (
 )
 from .hourly_history import HourlyHistory
 from .options import rain_warning_subentries
-from .radar.isotime import iso
+from .radar.isotime import iso, parse_utc
 from .radar.rain_events import NO_EVENT, ONGOING, UPCOMING, VIEW_KEYS, overall_status
 from .radar import rain_warning
 from .radar.nearby import uniform_nearby, upstream_nearest
@@ -845,11 +845,61 @@ class RollingTotalSensor(DwdCoordinatorEntity, SensorEntity):
         self.async_on_remove(self._history.async_add_listener(self.async_write_ha_state))
 
 
-class RainWarningStatusSensor(RainWarningEntity, SensorEntity):
-    """Rain warning status: dry, soon or rain, and the event it is about."""
+class RainWarningStatusSensor(RainWarningEntity, RestoreEntity, SensorEntity):
+    """Rain warning status: dry, soon or rain, and the event it is about.
+
+    ``on_since`` is when the warning turned on (soon or rain) for the event it
+    is about now, kept across restarts with the event id: an automation that
+    ran after that time has already handled the event (the blueprint "DWD
+    Regenwarnung" reads it so a restart does not report the event again).
+
+    """
 
     # The event's id, start and amounts change with every release.
-    _unrecorded_attributes = frozenset((*rain_warning.ATTRIBUTES, "expected_type"))
+    _unrecorded_attributes = frozenset(
+        (*rain_warning.ATTRIBUTES, "expected_type", "on_since")
+    )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Start without an event the warning is on for; restored when added."""
+        super().__init__(*args, **kwargs)
+        # (event id, when the warning turned on for it); None while dry.
+        self._on: tuple[str, datetime] | None = None
+
+    def _on_since(self, verdict: rain_warning.Verdict) -> datetime | None:
+        """Return when the warning turned on for the verdict's event.
+
+        Now for an event it was not on for before; None while dry. A merged
+        event that gets another id counts as a new one.
+
+        """
+        event_id = (verdict.event or {}).get("id") if verdict.is_on else None
+        if event_id is None:
+            self._on = None
+        elif self._on is None or self._on[0] != event_id:
+            self._on = (event_id, dt_util.utcnow())
+        return None if self._on is None else self._on[1]
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData:
+        """Return the event the warning is on for, to keep ``on_since`` across restarts."""
+        if self._on is None:
+            return RestoredExtraData({"event_id": None, "on_since": None})
+        return RestoredExtraData({"event_id": self._on[0], "on_since": iso(self._on[1])})
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Opt in to HA renaming the entity id in place (2026.11+)."""
+        super().async_entity_id_changed(old_entity_id)
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the event the warning was on for, before the first state."""
+        if (restored := await self.async_get_last_extra_data()) is not None:
+            data = restored.as_dict()
+            event_id, on_since = data.get("event_id"), parse_utc(data.get("on_since"))
+            if isinstance(event_id, str) and on_since is not None:
+                self._on = (event_id, on_since)
+        await super().async_added_to_hass()
 
     @property
     def native_value(self) -> str | None:
@@ -884,6 +934,7 @@ class RainWarningStatusSensor(RainWarningEntity, SensorEntity):
         attrs["expected_type"] = (
             None if verdict.state == rain_warning.DRY else attrs["type"] or self._nearby_type()
         )
+        attrs["on_since"] = iso(self._on_since(verdict))
         return attrs
 
     def _nearby_type(self) -> str | None:

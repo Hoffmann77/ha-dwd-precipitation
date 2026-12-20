@@ -1,8 +1,8 @@
 blueprint:
   name: DWD Regenwarnung
   description: >-
-    Meldet Niederschlag inklusive Art nur einmal pro Niederschlagsereignis,
-    mit einem Text-Helfer als Gedächtnis auch über einen Neustart von Home Assistant hinweg.
+    Meldet Niederschlag inklusive Art nur einmal pro Niederschlagsereignis, auch
+    über einen Neustart von Home Assistant hinweg.
     Nutzt den Sensor „Rain warning status“ einer Regenwarnung der
     DWD-Precipitation-Integration (ab Version 2026.11). Die Vorwarnzeit stellst
     du an der Warnung selbst ein, am Regler „Lead time“ oder unter „Neu konfigurieren“.
@@ -41,22 +41,6 @@ blueprint:
           max: 60
           step: 5
           unit_of_measurement: min
-    memory:
-      name: Gedächtnis über Neustarts (optional)
-      description: >-
-        Ein Text-Helfer (input_text), in dem sich die Automation merkt, welches
-        Ereignis sie schon gemeldet hat. Dann kommt nach einem Neustart von Home
-        Assistant oder dem Neuladen der Integration oder der Automation keine zweite
-        Meldung für dasselbe Ereignis, und eine Meldung, die noch auf ihre
-        Mindestintensität gewartet hat, kommt trotzdem. Ohne Helfer wird ein
-        laufendes Ereignis nach einem Neustart noch einmal gemeldet. Jede Automation
-        braucht ihren eigenen Helfer (Einstellungen → Geräte & Dienste → Helfer →
-        Text), maximale Länge mindestens 30.
-      default: ""
-      selector:
-        entity:
-          filter:
-            - domain: input_text
 
     push_section:
       name: Benachrichtigung
@@ -209,15 +193,17 @@ variables:
   warning_sensor: !input warning_sensor
   rain_sensor: !input rain_sensor
   dry_minutes: !input dry_minutes
-  memory: !input memory
-  # Das Ereignis, um das es geht, und was davon schon gemeldet wurde: das
-  # Gedächtnis hält "<event_id>|<p für Benachrichtigung><a für Durchsage>".
-  event_id: "{{ state_attr(warning_sensor, 'event_id') or '' }}"
-  memo: "{{ states(memory) if memory not in [none, ''] else '' }}"
-  memo_flags: >-
-    {{ memo.split('|')[1] if event_id and '|' in memo and memo.split('|')[0] == event_id else '' }}
-  push_done: "{{ 'p' in memo_flags }}"
-  announce_done: "{{ 'a' in memo_flags }}"
+  # Schon gemeldet: Die Automation lief, nachdem die Warnung für dieses
+  # Ereignis angegangen ist (on_since, von der Integration über Neustarts
+  # gehalten). Das passiert nur, wenn ein Neustart von Home Assistant oder ein
+  # Neuladen den Lauf abgebrochen hat; dann wird nur noch die Trockenzeit
+  # abgewartet, statt das Ereignis ein zweites Mal zu melden.
+  on_since: "{{ state_attr(warning_sensor, 'on_since') or '' }}"
+  last_run: "{{ this.attributes.last_triggered | default(none, true) if this is defined else none }}"
+  already_reported: >-
+    {{ on_since != '' and last_run is not none
+       and as_datetime(last_run) is not none and as_datetime(on_since) is not none
+       and as_datetime(last_run) >= as_datetime(on_since) }}
   push_min_intensity: !input push_min_intensity
   announce_min_intensity: !input announce_min_intensity
 
@@ -240,12 +226,12 @@ actions:
   - parallel:
       - sequence:
           - wait_template: >-
-              {{ push_done or states(warning_sensor) == 'dry'
+              {{ already_reported or states(warning_sensor) == 'dry'
                  or [(state_attr(warning_sensor, 'peak_10min') | float(0)) * 6,
                      state_attr(warning_sensor, 'peak_1h') | float(0)] | max >= push_min_intensity | float(0) }}
           - if:
               - condition: template
-                value_template: "{{ not push_done and states(warning_sensor) in ['soon', 'rain'] }}"
+                value_template: "{{ not already_reported and states(warning_sensor) in ['soon', 'rain'] }}"
               - condition: time
                 after: !input push_after
                 before: !input push_before
@@ -320,30 +306,14 @@ actions:
                     {%- if art in ['freezing_drizzle', 'freezing_rain'] and t_freezing %} {{ t_freezing }}{%- endif -%}
               - choose: []
                 default: !input push_actions
-              - variables:
-                  flag: p
-              - &merken
-                if:
-                  - condition: template
-                    value_template: "{{ memory not in [none, ''] and event_id != '' }}"
-                then:
-                  - action: input_text.set_value
-                    target:
-                      entity_id: "{{ memory }}"
-                    data:
-                      # Das Kennzeichen des anderen Wegs bleibt erhalten.
-                      value: >-
-                        {%- set m = states(memory) -%}
-                        {%- set f = m.split('|')[1] if '|' in m and m.split('|')[0] == event_id else '' -%}
-                        {{ event_id ~ '|' ~ (f ~ flag) }}
       - sequence:
           - wait_template: >-
-              {{ announce_done or states(warning_sensor) == 'dry'
+              {{ already_reported or states(warning_sensor) == 'dry'
                  or [(state_attr(warning_sensor, 'peak_10min') | float(0)) * 6,
                      state_attr(warning_sensor, 'peak_1h') | float(0)] | max >= announce_min_intensity | float(0) }}
           - if:
               - condition: template
-                value_template: "{{ not announce_done and states(warning_sensor) in ['soon', 'rain'] }}"
+                value_template: "{{ not already_reported and states(warning_sensor) in ['soon', 'rain'] }}"
               - condition: time
                 after: !input announce_after
                 before: !input announce_before
@@ -352,9 +322,6 @@ actions:
               - *meldungstext
               - choose: []
                 default: !input announce_actions
-              - variables:
-                  flag: a
-              - *merken
   # Ereignis gilt erst als beendet, wenn es die eingestellte Zeit trocken bleibt.
   # So erzeugt eine kurze Lücke im Radarbild keine zweite Meldung. Die Warnung
   # kann hier schon "trocken" sein (eine Meldung lag unter der Schwelle), deshalb
@@ -375,15 +342,5 @@ actions:
             {{ is_state(warning_sensor, 'dry')
                and (now() - (expand(warning_sensor) | first).last_changed).total_seconds()
                    >= dry_minutes | int(15) * 60 - 5 }}
-  # Ereignis vorbei: das Gedächtnis ist wieder frei.
-  - if:
-      - condition: template
-        value_template: "{{ memory not in [none, ''] }}"
-    then:
-      - action: input_text.set_value
-        target:
-          entity_id: "{{ memory }}"
-        data:
-          value: ""
 mode: single
 max_exceeded: silent

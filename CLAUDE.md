@@ -941,6 +941,11 @@ User-defined warnings ("Laundry, 60 min"), each a config subentry of type
   (`RainWarning.evaluate` keys on identity), at the `now` of the first entity
   asking, so both entities agree and the memory moves once per release. No
   tick: the state changes with RV updates only, `start` is a timestamp.
+- **`on_since`** on the status sensor: when the warning turned on for the
+  verdict's event (now for a new event id, None while dry), kept across
+  restarts as RestoreEntity extra data `{event_id, on_since}` and used only
+  for the same event id. The blueprint skips an event when the automation's
+  `last_triggered` is at or after it (a restart or reload broke its run).
 - **Memory, in memory only.** A pass is kept per event id until the event
   leaves the view, and inherited through `absorbed`; an upcoming event that
   was `soon` stays `soon` for one `unseen` release, and a held one is not

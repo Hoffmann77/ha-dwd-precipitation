@@ -18,12 +18,12 @@ from pytest_homeassistant.common import async_mock_service, async_fire_time_chan
 BP = Path(__file__).parents[2] / "blueprints/automation/dwd/dwd_regenwarnung.yaml"
 S = "sensor.home_waesche_rain_warning_status"
 
-def attrs(peak10, start=20, length=35, typ=None, exp=None, open_end=False):
+def attrs(peak10, start=20, length=35, typ=None, exp=None, open_end=False, on_since=None):
     now = dt_util.utcnow()
     st = now + timedelta(minutes=start)
     return {"event_id": "e1", "start": st.isoformat(), "end": (st + timedelta(minutes=length)).isoformat(),
             "beyond_horizon": open_end, "mm": 1.2, "peak_1h": peak10 * 3, "peak_10min": peak10,
-            "type": typ, "expected_type": exp}
+            "type": typ, "expected_type": exp, "on_since": (on_since or now).isoformat()}
 
 DRY = {k: None for k in attrs(0)}
 
@@ -107,8 +107,6 @@ async def test_defaults_many_events(hass, freezer):
         await step(hass, freezer, 30)
         assert len(pn) == i + 1
 
-MEMO = "input_text.rw_memo"
-
 async def restart(hass, sensor_state, sensor_attrs):
     """What a restart does to the automation: its run is gone, the sensor comes back from unavailable."""
     for svc in ("turn_off", "turn_on"):   # turn_off stops the running run, as a restart does
@@ -116,42 +114,34 @@ async def restart(hass, sensor_state, sensor_attrs):
     hass.states.async_set(S, "unavailable", {}); await settle()
     hass.states.async_set(S, sensor_state, sensor_attrs); await settle()
 
-async def setup_with_memory(hass, push_thr=0, ann_thr=0):
-    assert await async_setup_component(hass, "input_text", {"input_text": {"rw_memo": {"max": 100}}})
-    return await setup(hass, push_thr, ann_thr, {"memory": MEMO})
-
-async def test_without_memory_a_restart_reports_again(hass, freezer):
+async def test_an_event_reported_before_a_restart_is_not_reported_again(hass, freezer):
     push, ann = await setup(hass)
-    hass.states.async_set(S, "soon", attrs(0.3, 20)); await settle()
-    await restart(hass, "soon", attrs(0.3, 15))
-    assert len(push) == 2
-
-async def test_memory_keeps_an_event_reported_across_a_restart(hass, freezer):
-    push, ann = await setup_with_memory(hass)
-    hass.states.async_set(S, "soon", attrs(0.3, 20)); await settle()
+    on = dt_util.utcnow()
+    hass.states.async_set(S, "soon", attrs(0.3, 20, on_since=on)); await settle()
     assert len(push) == 1 and len(ann) == 1
-    assert hass.states.get(MEMO).state in ("e1|pa", "e1|ap")
-    await restart(hass, "rain", attrs(0.3, 0))
+    await step(hass, freezer, 20)
+    # The integration keeps on_since across the restart; the automation ran after it.
+    await restart(hass, "rain", attrs(0.3, 0, on_since=on))
     assert len(push) == 1 and len(ann) == 1
-    # The event ends; after the dry time the memory is free for the next one.
+    # The run still waits for the dry time; the next event is reported.
     hass.states.async_set(S, "dry", DRY); await settle()
     await step(hass, freezer, 16)
-    assert hass.states.get(MEMO).state == ""
     hass.states.async_set(S, "soon", {**attrs(0.3, 20), "event_id": "e2"}); await settle()
     assert len(push) == 2 and len(ann) == 2
 
-async def test_memory_still_sends_what_waited_for_its_intensity(hass, freezer):
-    push, ann = await setup_with_memory(hass, 0, 1.0)
-    hass.states.async_set(S, "soon", attrs(0.1, 20)); await settle()   # 0.6 mm/h: push only
-    assert len(push) == 1 and len(ann) == 0
-    assert hass.states.get(MEMO).state == "e1|p"
-    await restart(hass, "soon", attrs(0.5, 15))   # 3 mm/h now
-    assert len(push) == 1 and len(ann) == 1
-    assert hass.states.get(MEMO).state == "e1|pa"
-
-async def test_memory_of_another_event_does_not_hold_a_new_one(hass, freezer):
-    push, ann = await setup_with_memory(hass)
-    hass.states.async_set(MEMO, "e0|pa")
+async def test_an_event_that_starts_during_a_restart_is_reported(hass, freezer):
+    push, ann = await setup(hass)
     hass.states.async_set(S, "soon", attrs(0.3, 20)); await settle()
-    assert len(push) == 1 and len(ann) == 1
-    assert hass.states.get(MEMO).state in ("e1|pa", "e1|ap")
+    hass.states.async_set(S, "dry", DRY); await settle()
+    await step(hass, freezer, 16)
+    await step(hass, freezer, 30)
+    # Turned on for a new event while Home Assistant was down: after the last run.
+    await restart(hass, "soon", {**attrs(0.3, 10), "event_id": "e2"})
+    assert len(push) == 2 and len(ann) == 2
+
+async def test_without_on_since_a_restart_reports_again(hass, freezer):
+    """Integration versions before on_since: as before, the event is reported again."""
+    push, ann = await setup(hass)
+    hass.states.async_set(S, "soon", {**attrs(0.3, 20), "on_since": None}); await settle()
+    await restart(hass, "soon", {**attrs(0.3, 15), "on_since": None})
+    assert len(push) == 2
