@@ -29,6 +29,11 @@ sensor.py             HA SensorEntity descriptors; sub_key picks each value
 binary_sensor.py      "Precipitation expected" (RV), on the same descriptions;
                       its forecast_5min series is always exposed, unlike the
                       sensors' diagnostics (blueprints read it).
+diagnostics.py        The entry's "Download diagnostics": per product the
+                      release read and due, staleness deadline, retries,
+                      last error and cell coverage; the options; counts of
+                      the hourly history and the rain warnings. Name,
+                      coordinates and warning names are redacted (TO_REDACT).
 number.py             Each rain warning's lead-time slider: changes the
                       running RainWarning and saves the subentry; the update
                       listener then skips the reload (_apply_lead_times).

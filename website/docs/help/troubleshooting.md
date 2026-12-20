@@ -128,6 +128,11 @@ with:
 
 - the integration and Home Assistant versions,
 - the log messages, ideally with debug logging,
+- the diagnostics of the location: **Settings → Devices & services → DWD
+  Precipitation**, the location's **⋮** menu, **Download diagnostics**. They
+  show, for every DWD product, which release was read, which one is due, the
+  last error and whether your grid cell had data. Your location's name and
+  coordinates and the names of your rain warnings are left out,
 - for a wrong value: the sensor, its value and the time, and the attributes
   shown with *Add technical details to the sensors* on, which say exactly
   which DWD file the value came from.
