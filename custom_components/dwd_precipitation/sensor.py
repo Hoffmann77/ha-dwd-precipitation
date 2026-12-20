@@ -239,6 +239,26 @@ RADVOR_RV_SENSORS = (
             "window_end": meta.data_end,
         },
     ),
+    # The first three forecast steps, each a 5-minute window counted from the
+    # release time like every "next" window: T..T+5, T+5..T+10, T+10..T+15.
+    *(
+        PrecipitationSensorEntityDescription(
+            key=f"radvor_rv_intensity_{lead:03d}",
+            translation_key=translation_key,
+            **_MMH,
+            product_key="rv",
+            sub_key=f"intensity_{lead:03d}",
+            metadata_attrs_fn=lambda meta: {
+                "window_start": meta.data_start,
+                "window_end": meta.data_end,
+            },
+        )
+        for lead, translation_key in (
+            (5, "precipitation_intensity_next_5_min"),
+            (10, "precipitation_intensity_next_5_10_min"),
+            (15, "precipitation_intensity_next_10_15_min"),
+        )
+    ),
     PrecipitationSensorEntityDescription(
         key="radvor_rv_max_intensity_060",
         translation_key="peak_intensity_next_60_min",

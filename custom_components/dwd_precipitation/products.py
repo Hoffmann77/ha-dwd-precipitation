@@ -716,11 +716,17 @@ class _RvSeries:
 type _Parts = dict[str, tuple[Any, ProductMetadata | None]]
 
 
+# The forecast steps shown as intensities of their own ("next 5 min",
+# "next 5-10 min", "next 10-15 min").
+NEAR_INTENSITY_LEADS = (5, 10, 15)
+
+
 def _rv_intensities(series: _RvSeries) -> _Parts:
-    """Return the current intensity and the peak intensities ahead.
+    """Return the current intensity, the next three steps' and the peaks ahead.
 
     The analysis (the 5 minutes ending at T, the only measured step) as an
-    hourly rate and as its raw amount, and the peak rates over the first hour,
+    hourly rate and as its raw amount, the first three forecast steps
+    (NEAR_INTENSITY_LEADS) as rates, and the peak rates over the first hour,
     the second and both. Each comes with metadata covering the leads it was
     taken from.
 
@@ -735,6 +741,16 @@ def _rv_intensities(series: _RvSeries) -> _Parts:
     return {
         "intensity_000": (round_mm(now * STEPS_PER_HOUR) if now is not None else None, now_meta),
         "amount_000": (now, now_meta),
+        # The first three forecast steps as rates: T..T+5, T+5..T+10 and
+        # T+10..T+15, each with its own window.
+        **{
+            f"intensity_{lead:03d}": (
+                round_mm(step * STEPS_PER_HOUR) if step is not None else None,
+                series.metadata([lead], lead),
+            )
+            for lead in NEAR_INTENSITY_LEADS
+            for step in (values[lead // LEAD_STEP],)
+        },
         "max_060": (bucket_max_intensity(values, hour1), series.metadata(hour1, 60)),
         "max_120": (bucket_max_intensity(values, hour2), series.metadata(hour2, 120)),
         "max_000_120": (bucket_max_intensity(values, both), series.metadata(both, 120)),

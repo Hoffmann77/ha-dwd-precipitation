@@ -221,6 +221,15 @@
       "precipitation_intensity_now": {
         "name": "Niederschlagsintensität aktuell"
       },
+      "precipitation_intensity_next_5_min": {
+        "name": "Niederschlagsintensität nächste 5 min"
+      },
+      "precipitation_intensity_next_5_10_min": {
+        "name": "Niederschlagsintensität nächste 5–10 min"
+      },
+      "precipitation_intensity_next_10_15_min": {
+        "name": "Niederschlagsintensität nächste 10–15 min"
+      },
       "peak_intensity_next_60_min": {
         "name": "Spitzenintensität nächste 60 min"
       },

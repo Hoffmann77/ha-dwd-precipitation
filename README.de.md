@@ -49,7 +49,7 @@
 
 Alle Entitäten gehören zu einem Gerät **DWD Precipitation** pro eingerichtetem Standort (Regenwarnungen sind jeweils ein eigenes Gerät):
 
-- **Radar-Kurzfristvorhersage, alle 5 Minuten:** Niederschlag letzte 60 min, nächste 60 min, nächste 60–120 min und nächste 120 min; Niederschlagsintensität aktuell; Spitzenintensität nächste 60 min, nächste 60–120 min und nächste 120 min; Maximaler Stundenniederschlag nächste 120 min; Niederschlagsbeginn und -ende; Nächster Niederschlag (Entfernung, Richtung und ob er heranzieht) und Niederschlagsbeginn Umkreis; Niederschlag erwartet; Niederschlagsart aktuell
+- **Radar-Kurzfristvorhersage, alle 5 Minuten:** Niederschlag letzte 60 min, nächste 60 min, nächste 60–120 min und nächste 120 min; Niederschlagsintensität aktuell, nächste 5 min, nächste 5–10 min und nächste 10–15 min; Spitzenintensität nächste 60 min, nächste 60–120 min und nächste 120 min; Maximaler Stundenniederschlag nächste 120 min; Niederschlagsbeginn und -ende; Nächster Niederschlag (Entfernung, Richtung und ob er heranzieht) und Niederschlagsbeginn Umkreis; Niederschlag erwartet; Niederschlagsart aktuell
 - **Angeeichte Analysen, stündlich und täglich:** Niederschlag vorige Stunde, letzte 24h und gestern
 - **Für die Statistik:** Niederschlag gesamt und Niederschlag gesamt täglich
 - **Zeitraum ohne Niederschlag**, und die optionalen Sensoren **Regenereignisse** und **Stündlicher Niederschlagsverlauf** für Blueprints

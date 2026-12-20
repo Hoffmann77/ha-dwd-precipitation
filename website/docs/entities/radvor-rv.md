@@ -23,6 +23,20 @@ It is `unknown` when the radar has no data for your location.
 | `window_start` / `window_end` | Start and end of the 5-minute analysis, ISO-8601 UTC |
 | `amount_5min` | The rain in that window in mm, before scaling to mm/h; `null` without data |
 
+## Precipitation intensity next 5 min, 5–10 min and 10–15 min {#precipitation-intensity-next-5-min}
+
+**Precipitation intensity next 5 min**, **next 5–10 min** and **next 10–15
+min** (mm/h) are the first three steps of the forecast, each as an hourly rate
+like *Precipitation intensity now*. Like every `next` window they count from
+DWD's release time: *next 5 min* is the 5 minutes right after the analysis,
+which is roughly the present moment by the time the value appears.
+
+Each is `unknown` when the forecast has no data for your location in its step.
+
+| Attribute | Meaning |
+|-----------|---------|
+| `window_start` / `window_end` | Start and end of the 5-minute step, ISO-8601 UTC |
+
 ## Peak intensities
 
 The heaviest rain rate (mm/h) expected in a window. They tell drizzle from a

@@ -51,6 +51,9 @@ erscheint, ist dieses Fenster schon etwa 3 bis 10 Minuten vorbei. Siehe
 | Niederschlag nächste 60–120 min | `sensor.<name>_precipitation_next_60_120_min` | mm | 5 min | [RADVOR RS](radvor-rs.md) |
 | Niederschlag nächste 120 min | `sensor.<name>_precipitation_next_120_min` | mm | 5 min | [RADVOR RS](radvor-rs.md) |
 | Niederschlagsintensität aktuell | `sensor.<name>_precipitation_intensity_now` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#precipitation-intensity-now) |
+| Niederschlagsintensität nächste 5 min | `sensor.<name>_precipitation_intensity_next_5_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#precipitation-intensity-next-5-min) |
+| Niederschlagsintensität nächste 5–10 min | `sensor.<name>_precipitation_intensity_next_5_10_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#precipitation-intensity-next-5-min) |
+| Niederschlagsintensität nächste 10–15 min | `sensor.<name>_precipitation_intensity_next_10_15_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#precipitation-intensity-next-5-min) |
 | Spitzenintensität nächste 60 min | `sensor.<name>_peak_intensity_next_60_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#peak-intensities) |
 | Spitzenintensität nächste 60–120 min | `sensor.<name>_peak_intensity_next_60_120_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#peak-intensities) |
 | Spitzenintensität nächste 120 min | `sensor.<name>_peak_intensity_next_120_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#peak-intensities) |

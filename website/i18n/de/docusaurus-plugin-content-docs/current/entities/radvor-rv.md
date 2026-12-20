@@ -26,6 +26,22 @@ hat.
 | `window_start` / `window_end` | Beginn und Ende der 5-Minuten-Analyse, ISO-8601 UTC |
 | `amount_5min` | Der Regen in diesem Fenster in mm, vor der Umrechnung in mm/h; `null` ohne Daten |
 
+## Niederschlagsintensität nächste 5 min, 5–10 min und 10–15 min {#precipitation-intensity-next-5-min}
+
+**Niederschlagsintensität nächste 5 min**, **nächste 5–10 min** und **nächste
+10–15 min** (mm/h) sind die ersten drei Schritte der Vorhersage, jeweils als
+Stundenrate wie *Niederschlagsintensität aktuell*. Wie jedes Fenster mit
+`nächste` zählen sie ab dem Termin der DWD-Veröffentlichung: *nächste 5 min*
+sind die 5 Minuten direkt nach der Analyse, also ungefähr die Gegenwart, wenn
+der Wert erscheint.
+
+Jeder ist `unknown` („Unbekannt“), wenn die Vorhersage in seinem Schritt keine
+Daten für deinen Standort hat.
+
+| Attribut | Bedeutung |
+|----------|-----------|
+| `window_start` / `window_end` | Beginn und Ende des 5-Minuten-Schritts, ISO-8601 UTC |
+
 ## Spitzenintensitäten {#peak-intensities}
 
 Die stärkste Regenrate (mm/h), die in einem Fenster erwartet wird. Sie

@@ -64,6 +64,9 @@ RV_ANALYSIS = ProductMetadata(
 RV_DATA = {
     "intensity_000": 2.4,
     "amount_000": 0.2,
+    "intensity_005": 3.6,
+    "intensity_010": 6.0,
+    "intensity_015": None,
     "max_060": 48.0,
     "max_120": 12.0,
     "max_000_120": 48.0,
@@ -174,6 +177,12 @@ async def test_rv_sensors_show_the_rates_and_the_peak_hour(make_entry, hass: Hom
     assert state.attributes["amount_5min"] == approx(0.2)
     assert state.attributes["window_start"] == "2025-06-01T11:55:00+00:00"
     assert state.attributes["window_end"] == "2025-06-01T12:00:00+00:00"
+
+    # The next three steps are rates of their own; a step without data is
+    # unknown rather than 0.
+    assert float(_state_for(hass, entry, "radvor_rv_intensity_005").state) == approx(3.6)
+    assert float(_state_for(hass, entry, "radvor_rv_intensity_010").state) == approx(6.0)
+    assert _state_for(hass, entry, "radvor_rv_intensity_015").state == "unknown"
 
     # The peak intensities report the extrapolated mm/h rate.
     assert float(_state_for(hass, entry, "radvor_rv_max_intensity_060").state) == approx(48.0)

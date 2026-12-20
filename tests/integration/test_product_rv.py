@@ -322,6 +322,26 @@ async def test_rv_intensity_now_is_the_analysis_step_as_a_rate(make_coordinator)
 
 
 @pytest.mark.asyncio
+async def test_rv_next_three_steps_are_rates_with_their_windows(make_coordinator) -> None:
+    """RV: leads 5, 10 and 15 become mm/h, each with its own 5-minute window."""
+    ts = datetime(2026, 5, 18, 16, 0, tzinfo=timezone.utc)
+    rv: dict[int, float | None] = {lead: 0.0 for lead in LEADS}
+    rv.update({5: 0.123, 10: 0.5, 15: None})
+    data, meta = await rv_fetch(make_coordinator, ts, rv)
+
+    assert data["intensity_005"] == 1.476
+    assert data["intensity_010"] == 6.0
+    # A step without data is unknown, not dry.
+    assert data["intensity_015"] is None
+    assert meta["intensity_005"].lead_time_minutes == 5
+    assert meta["intensity_005"].source_timestamp == ts
+    assert meta["intensity_005"].data_start == ts
+    assert meta["intensity_005"].data_end == datetime(2026, 5, 18, 16, 5, tzinfo=timezone.utc)
+    assert meta["intensity_010"].data_start == datetime(2026, 5, 18, 16, 5, tzinfo=timezone.utc)
+    assert meta["intensity_010"].data_end == datetime(2026, 5, 18, 16, 10, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
 async def test_rv_intensity_now_is_unknown_without_the_analysis(make_coordinator) -> None:
     """RV: a missing lead-0 member leaves both values None rather than 0."""
     ts = datetime(2026, 5, 18, 16, 0, tzinfo=timezone.utc)
