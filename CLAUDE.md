@@ -29,6 +29,14 @@ sensor.py             HA SensorEntity descriptors; sub_key picks each value
 binary_sensor.py      "Precipitation expected" (RV), on the same descriptions;
                       its forecast_5min series is always exposed, unlike the
                       sensors' diagnostics (blueprints read it).
+diagnostics.py        The entry's "Download diagnostics": per product the
+                      release read and due, staleness deadline, retries,
+                      last error and cell coverage; the options; counts of
+                      the hourly history and the rain warnings. Name,
+                      coordinates and warning names are redacted (TO_REDACT).
+number.py             Each rain warning's lead-time slider: changes the
+                      running RainWarning and saves the subentry; the update
+                      listener then skips the reload (_apply_lead_times).
 dry_streak.py         Pure "days without rain" logic: the persisted anchor
                       payload + threshold/downtime-correction helpers and the
                       unwatched RW hours of a gap, used by the
@@ -77,7 +85,8 @@ radar/                The HA-free core: parsers and pure domain logic (no
                       the cell holding a location on it (see "Grid lookup").
   odim.py             ODIM_H5 (HDF5) reader for every product (RS, RV,
                       HymecNG, RW/SF in their HDF5 edition): the cell at a
-                      location, on the file's own grid.
+                      location, on the file's own grid; for HymecNG with rain
+                      events also the 5 km window around it.
   tar_range.py        Reads selected members of a remote tar by HTTP range
                       requests (see "Range reads").
   nowcast.py          RV lead grid and the nowcast logic: start/end
@@ -86,6 +95,14 @@ radar/                The HA-free core: parsers and pure domain logic (no
                       (see "Rain events").
   rain_warning.py     The rain-warning filter over that view: WarningRule,
                       judge(), RainWarning (see "Rain warnings").
+  nearby.py           nearest_class(): the type of the nearest precipitation
+                      in a HymecNG window, for the warnings' expected_type
+                      (an estimate, never the measured type of ADR 0012).
+                      area_max(), nearest_above(), compass(), rain_track(),
+                      closest_approach(): the neighbourhood evaluation's
+                      rain around the location in RV windows, and whether
+                      it heads for the location (option
+                      neighbourhood_evaluation; RadvorRV._approach).
   isotime.py          iso()/parse_utc() for attributes and stored payloads.
 ```
 
@@ -234,7 +251,7 @@ viewers and Windows consoles mangle typographic punctuation.
 | Class | Key | Format | Update | Description |
 |-------|-----|--------|--------|-------------|
 | `RadvorRS` | `rs` | ODIM_H5 (tar) | 5 min | RADVOR nowcast, 25 rolling 60-min accumulations; exposes the 0/60/120 min leads, read by range, and the 120-min total (60 + 120) (see "RS product specifics") |
-| `RadvorRV` | `rv` | ODIM_H5 (tar) | 5 min | RV nowcast, 25×5-min grids; derives the current intensity (lead 0 × 12, mm/h, with the raw 5-min amount), peak intensity (mm/h) over the first hour, the second and both, precip start/end timing (episode/clearing end algorithm, user-selectable), a rain-within-2h flag (whose metadata carries the raw 25-point forecast series, exposed by default), and the wettest future hour with its rolling-hour series (see "Peak hourly precipitation") |
+| `RadvorRV` | `rv` | ODIM_H5 (tar) | 5 min | RV nowcast, 25×5-min grids; derives the current intensity (lead 0 × 12, mm/h, with the raw 5-min amount), the next three steps as intensities (leads 5, 10, 15), peak intensity (mm/h) over the first hour, the second and both, precip start/end timing (episode/clearing end algorithm, user-selectable), a rain-within-2h flag (whose metadata carries the raw 25-point forecast series, exposed by default), an outlook (`now`/`expected`/`none_expected`, None when dry with a step missing), and the wettest future hour with its rolling-hour series (see "Peak hourly precipitation") |
 | `HymecNG` | `hymecng` | ODIM_H5 (single .hd5) | 5 min | Precipitation-*type* composite (rain/snow/freezing rain/hail/…); one enum "Precipitation type now" sensor |
 | `RadolanRW` | `rw` | ODIM_H5 (RADOLAN HDF5 edition) | 1 h | 1-hour precipitation analysis (gauge-adjusted), the run ending on the hour: one clock hour per release (see "RW 10-minute runs") |
 | `RadolanRW10` | `rw_10min` | same as RW | 10 min | RW's 10-minute runs: the sliding hour ending at each :x0. Built only for a dry streak counting RW (see "RW 10-minute runs") |
@@ -895,6 +912,12 @@ keeps, for blueprints that sum rain over many hours (ADR 0014):
   (`None`: no data for the cell); `missing` lists the rest; `hours_kept`.
   The state is the newest hour held. Always available: the hours held stay
   valid while DWD is late. All three attributes are unrecorded.
+- **Rolling totals.** `RollingTotalSensor` (keys `radolan_rw_last_<N>h`,
+  `ROLLING_TOTAL_HOURS` in `const.py`, no 24: that is SF's) sums the N hours
+  ending at the newest hour held (`HourlyHistory.total`), `None` while any
+  is missing or without data. Only with the history, and only for N up to
+  `hourly_history_hours`; the others are removed from the registry.
+  Availability is RW's (`data_is_reportable`), unlike the history sensor.
 - **Persistence.** One `Store` per entry (`hourly_history_store()`), on the
   entry's `SaveDeadline`, written 10 s after a fill round that added hours,
   at unload, and deleted in `async_remove_entry`. A store that cannot be read
@@ -918,6 +941,11 @@ User-defined warnings ("Laundry, 60 min"), each a config subentry of type
   (`RainWarning.evaluate` keys on identity), at the `now` of the first entity
   asking, so both entities agree and the memory moves once per release. No
   tick: the state changes with RV updates only, `start` is a timestamp.
+- **`on_since`** on the status sensor: when the warning turned on for the
+  verdict's event (now for a new event id, None while dry), kept across
+  restarts as RestoreEntity extra data `{event_id, on_since}` and used only
+  for the same event id. The blueprint skips an event when the automation's
+  `last_triggered` is at or after it (a restart or reload broke its run).
 - **Memory, in memory only.** A pass is kept per event id until the event
   leaves the view, and inherited through `absorbed`; an upcoming event that
   was `soon` stays `soon` for one `unseen` release, and a held one is not

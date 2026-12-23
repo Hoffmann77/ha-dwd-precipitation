@@ -119,7 +119,7 @@ uv run --group unit-test pytest tests
 - `hassfest.yaml`, `validate.yaml` — daily HA manifest + HACS structural validation.
 - `release-delay.yml` — scheduled; checks each product's `RELEASE_DELAY` against
   when DWD actually publishes (see CLAUDE.md "Release timing").
-- `release-drafter.yml` — drafts the next release's notes from merged PRs.
+- `draft-release.yml` — drafts the release of the manifest version once it reaches main.
 
 ## Adding a test
 

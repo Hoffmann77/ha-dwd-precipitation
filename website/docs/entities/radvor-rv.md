@@ -23,6 +23,20 @@ It is `unknown` when the radar has no data for your location.
 | `window_start` / `window_end` | Start and end of the 5-minute analysis, ISO-8601 UTC |
 | `amount_5min` | The rain in that window in mm, before scaling to mm/h; `null` without data |
 
+## Precipitation intensity next 5 min, 5–10 min and 10–15 min {#precipitation-intensity-next-5-min}
+
+**Precipitation intensity next 5 min**, **next 5–10 min** and **next 10–15
+min** (mm/h) are the first three steps of the forecast, each as an hourly rate
+like *Precipitation intensity now*. Like every `next` window they count from
+DWD's release time: *next 5 min* is the 5 minutes right after the analysis,
+which is roughly the present moment by the time the value appears.
+
+Each is `unknown` when the forecast has no data for your location in its step.
+
+| Attribute | Meaning |
+|-----------|---------|
+| `window_start` / `window_end` | Start and end of the 5-minute step, ISO-8601 UTC |
+
 ## Peak intensities
 
 The heaviest rain rate (mm/h) expected in a window. They tell drizzle from a
@@ -107,6 +121,43 @@ picks one of two answers:
   forecast, after which nothing more is expected within the horizon.
   Steadier, but it stays `unknown` longer.
 
+## Rain around the location {#rain-nearby}
+
+With [*Evaluate the area around the location*](../getting-started/configuration.md#neighbourhood)
+on (the default), RV also reads the cells around the location. Both sensors
+count rain above *Only count rain heavier than*, but never below 0.3 mm/h:
+around the location there are many more cells to catch a speck of trace
+rain.
+
+**Nearest precipitation** is the distance (km) to the nearest rain within
+5 km in the latest analysis; `0` when it rains on the location's own cell,
+`unknown` when there is none within 5 km.
+
+| Attribute | Meaning |
+|-----------|---------|
+| `bearing` | Where the rain is, in degrees (0 north, 90 east); `null` on the own cell |
+| `direction` | The same as a compass point: `N`, `NE`, `E`, ... |
+| `approaching` | `true` while the rain within 10 km moves towards the location |
+| `closest_approach_km` | How close the rain's track comes to the location |
+| `closest_approach_in` | In how many minutes; `0` when it is already moving away |
+| `approaching_from` | Where the rain comes from, as a compass point (the opposite of where it moves); `null` while it stands still |
+
+Where the rain heads is worked out from the first half hour of the forecast:
+the centre of the rain within 10 km is followed from step to step. It is
+approaching when it moves at 3 km/h or more and its track passes within
+1 km of the location. Rain that stands still, passes further away or is
+moving away is not.
+
+**Precipitation start nearby** is like `Precipitation start`, for rain
+coming towards the location: while it approaches, the own cell and the
+neighbours within about 1.5 km on the side it comes from (three of the
+eight); otherwise the own cell alone. Rain beside or behind the location,
+and the errors of the cells there, never count. It follows the
+[*Show start and end as*](../getting-started/configuration.md#start-and-end-format)
+setting. With the option on, each step of `forecast_5min` also has
+`area_value` (that rain, mm) and `event_value` (what the
+[rain events](rain-events.md#what-counts-as-rain) follow).
+
 ## Precipitation expected
 
 **Precipitation expected** is a binary sensor: `on` if rain is forecast
@@ -133,6 +184,27 @@ A template that sums the forecast rain of the next 30 minutes:
    | selectattr('lead', 'gt', 0) | selectattr('lead', 'le', 30)
    | map(attribute='value') | reject('none') | sum | round(2) }}
 ```
+
+## Precipitation outlook
+
+**Precipitation outlook** sums up the forecast in one state, from the same
+detection as `Precipitation start`:
+
+| State | Meaning |
+|-------|---------|
+| `now` | Precipitation now: rain in the latest analysis |
+| `expected` | Precipitation expected: dry now, rain forecast within two hours |
+| `none_expected` | No precipitation expected: every step of the forecast has data, and none has rain |
+
+It is `unknown` when no rain is forecast but a step has no data for your
+location, since that step could hold rain. Rain after such a step is still
+`expected`. It uses the same
+[*Only count rain heavier than*](../getting-started/configuration.md#rain-detection-threshold)
+setting.
+
+When rain starts is `Precipitation start`; set
+[*Show start and end as*](../getting-started/configuration.md#start-and-end-format)
+to minutes for a countdown.
 
 ## Good to know
 

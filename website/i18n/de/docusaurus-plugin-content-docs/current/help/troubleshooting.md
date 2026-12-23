@@ -139,6 +139,12 @@ mit:
 
 - den Versionen der Integration und von Home Assistant,
 - den Log-Meldungen, am besten mit Debug-Protokollierung,
+- den Diagnosedaten des Standorts: **Einstellungen → Geräte & Dienste → DWD
+  Precipitation**, im Menü **⋮** des Standorts **Diagnosedaten herunterladen**.
+  Sie zeigen für jedes DWD-Produkt, welcher Release gelesen wurde, welcher
+  fällig ist, den letzten Fehler und ob deine Gitterzelle Daten hatte. Name
+  und Koordinaten deines Standorts und die Namen deiner Regenwarnungen sind
+  nicht enthalten,
 - bei einem falschen Wert: dem Sensor, seinem Wert und der Uhrzeit sowie den
   Attributen, die mit *Technische Details zu den Sensoren hinzufügen* erscheinen; sie
   sagen genau, aus welcher DWD-Datei der Wert stammt.

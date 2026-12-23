@@ -51,6 +51,9 @@ erscheint, ist dieses Fenster schon etwa 3 bis 10 Minuten vorbei. Siehe
 | Niederschlag nächste 60–120 min | `sensor.<name>_precipitation_next_60_120_min` | mm | 5 min | [RADVOR RS](radvor-rs.md) |
 | Niederschlag nächste 120 min | `sensor.<name>_precipitation_next_120_min` | mm | 5 min | [RADVOR RS](radvor-rs.md) |
 | Niederschlagsintensität aktuell | `sensor.<name>_precipitation_intensity_now` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#precipitation-intensity-now) |
+| Niederschlagsintensität nächste 5 min | `sensor.<name>_precipitation_intensity_next_5_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#precipitation-intensity-next-5-min) |
+| Niederschlagsintensität nächste 5–10 min | `sensor.<name>_precipitation_intensity_next_5_10_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#precipitation-intensity-next-5-min) |
+| Niederschlagsintensität nächste 10–15 min | `sensor.<name>_precipitation_intensity_next_10_15_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#precipitation-intensity-next-5-min) |
 | Spitzenintensität nächste 60 min | `sensor.<name>_peak_intensity_next_60_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#peak-intensities) |
 | Spitzenintensität nächste 60–120 min | `sensor.<name>_peak_intensity_next_60_120_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#peak-intensities) |
 | Spitzenintensität nächste 120 min | `sensor.<name>_peak_intensity_next_120_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#peak-intensities) |
@@ -58,6 +61,7 @@ erscheint, ist dieses Fenster schon etwa 3 bis 10 Minuten vorbei. Siehe
 | Niederschlagsbeginn | `sensor.<name>_precipitation_start` | Uhrzeit oder min | 5 min | [RADVOR RV](radvor-rv.md#precipitation-start-and-end) |
 | Niederschlagsende | `sensor.<name>_precipitation_end` | Uhrzeit oder min | 5 min | [RADVOR RV](radvor-rv.md#precipitation-start-and-end) |
 | Niederschlag erwartet | `binary_sensor.<name>_precipitation_expected` | an/aus | 5 min | [RADVOR RV](radvor-rv.md#precipitation-expected) |
+| Niederschlagsausblick | `sensor.<name>_precipitation_outlook` | Zustand | 5 min | [RADVOR RV](radvor-rv.md#precipitation-outlook) |
 | Niederschlagsart aktuell | `sensor.<name>_precipitation_type_now` | Zustand | 5 min | [HymecNG](hymecng.md) |
 | Niederschlag vorige Stunde | `sensor.<name>_precipitation_previous_hour` | mm | stündlich | [RADOLAN](radolan.md) |
 | Niederschlag letzte 24h | `sensor.<name>_precipitation_last_24h` | mm | stündlich | [RADOLAN](radolan.md) |
@@ -66,6 +70,7 @@ erscheint, ist dieses Fenster schon etwa 3 bis 10 Minuten vorbei. Siehe
 | Niederschlag gesamt täglich¹ | `sensor.<name>_precipitation_total_daily` | mm | täglich | [Laufende Summen](totals.md) |
 | Zeitraum ohne Niederschlag | `sensor.<name>_timespan_without_precipitation` | d | 5 oder 10 min | [Zeitraum ohne Niederschlag](dry-streak.md) |
 | Stündlicher Niederschlagsverlauf⁴ | `sensor.<name>_hourly_precipitation_history` | Zeit | stündlich | [Stündlicher Niederschlagsverlauf](hourly-history.md) |
+| Niederschlag letzte 2h … letzte 72h⁵ | `sensor.<name>_precipitation_last_2h` … `_last_72h` | mm | stündlich | [Gleitende Summen](hourly-history.md#rolling-totals) |
 | Regenereignisse² | `sensor.<name>_rain_events` | Zustand | 5 min | [Regenereignisse](rain-events.md) |
 | Regenwarnung³ | `binary_sensor.<name>_<warnung>_rain_warning` | an/aus | 5 min | [Regenwarnungen](rain-warnings.md) |
 | Regenwarnung Status³ | `sensor.<name>_<warnung>_rain_warning_status` | Zustand | 5 min | [Regenwarnungen](rain-warnings.md) |
@@ -75,6 +80,7 @@ deaktiviert.
 ² Nur mit eingeschalteter Option *Sensor „Regenereignisse“ hinzufügen*.
 ³ Ein Paar pro Regenwarnung, die du hinzufügst, auf einem eigenen Gerät.
 ⁴ Nur mit eingeschalteter Option *Sensor „Stündlicher Niederschlagsverlauf“ hinzufügen*.
+⁵ Mit dem stündlichen Verlauf, für 2, 3, 6, 9, 12, 36, 48 und 72 Stunden, soweit *Gespeicherte Stunden* reicht.
 
 ## Nur Radar oder angeeicht {#radar-only-or-gauge-adjusted}
 

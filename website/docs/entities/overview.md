@@ -45,6 +45,9 @@ window ended about 3 to 10 minutes earlier. See
 | Precipitation next 60–120 min | `sensor.<name>_precipitation_next_60_120_min` | mm | 5 min | [RADVOR RS](radvor-rs.md) |
 | Precipitation next 120 min | `sensor.<name>_precipitation_next_120_min` | mm | 5 min | [RADVOR RS](radvor-rs.md) |
 | Precipitation intensity now | `sensor.<name>_precipitation_intensity_now` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#precipitation-intensity-now) |
+| Precipitation intensity next 5 min | `sensor.<name>_precipitation_intensity_next_5_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#precipitation-intensity-next-5-min) |
+| Precipitation intensity next 5–10 min | `sensor.<name>_precipitation_intensity_next_5_10_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#precipitation-intensity-next-5-min) |
+| Precipitation intensity next 10–15 min | `sensor.<name>_precipitation_intensity_next_10_15_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#precipitation-intensity-next-5-min) |
 | Peak intensity next 60 min | `sensor.<name>_peak_intensity_next_60_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#peak-intensities) |
 | Peak intensity next 60–120 min | `sensor.<name>_peak_intensity_next_60_120_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#peak-intensities) |
 | Peak intensity next 120 min | `sensor.<name>_peak_intensity_next_120_min` | mm/h | 5 min | [RADVOR RV](radvor-rv.md#peak-intensities) |
@@ -52,6 +55,7 @@ window ended about 3 to 10 minutes earlier. See
 | Precipitation start | `sensor.<name>_precipitation_start` | time or min | 5 min | [RADVOR RV](radvor-rv.md#precipitation-start-and-end) |
 | Precipitation end | `sensor.<name>_precipitation_end` | time or min | 5 min | [RADVOR RV](radvor-rv.md#precipitation-start-and-end) |
 | Precipitation expected | `binary_sensor.<name>_precipitation_expected` | on/off | 5 min | [RADVOR RV](radvor-rv.md#precipitation-expected) |
+| Precipitation outlook | `sensor.<name>_precipitation_outlook` | state | 5 min | [RADVOR RV](radvor-rv.md#precipitation-outlook) |
 | Precipitation type now | `sensor.<name>_precipitation_type_now` | state | 5 min | [HymecNG](hymecng.md) |
 | Precipitation previous hour | `sensor.<name>_precipitation_previous_hour` | mm | hourly | [RADOLAN](radolan.md) |
 | Precipitation last 24h | `sensor.<name>_precipitation_last_24h` | mm | hourly | [RADOLAN](radolan.md) |
@@ -60,6 +64,7 @@ window ended about 3 to 10 minutes earlier. See
 | Precipitation total daily¹ | `sensor.<name>_precipitation_total_daily` | mm | daily | [Running totals](totals.md) |
 | Timespan without precipitation | `sensor.<name>_timespan_without_precipitation` | d | 5 or 10 min | [Timespan without precipitation](dry-streak.md) |
 | Hourly precipitation history⁴ | `sensor.<name>_hourly_precipitation_history` | time | hourly | [Hourly precipitation history](hourly-history.md) |
+| Precipitation last 2h … last 72h⁵ | `sensor.<name>_precipitation_last_2h` … `_last_72h` | mm | hourly | [Rolling totals](hourly-history.md#rolling-totals) |
 | Rain events² | `sensor.<name>_rain_events` | state | 5 min | [Rain events](rain-events.md) |
 | Rain warning³ | `binary_sensor.<name>_<warning>_rain_warning` | on/off | 5 min | [Rain warnings](rain-warnings.md) |
 | Rain warning status³ | `sensor.<name>_<warning>_rain_warning_status` | state | 5 min | [Rain warnings](rain-warnings.md) |
@@ -68,6 +73,7 @@ window ended about 3 to 10 minutes earlier. See
 ² Only with the option *Add the "Rain events" sensor* on.
 ³ One pair per rain warning you add, on its own device.
 ⁴ Only with the option *Add the "Hourly precipitation history" sensor* on.
+⁵ With the hourly history, for 2, 3, 6, 9, 12, 36, 48 and 72 hours, as far as *Hours to keep* reaches.
 
 ## Radar only or gauge-adjusted
 

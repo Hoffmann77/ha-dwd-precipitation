@@ -15,6 +15,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
+    UnitOfLength,
     UnitOfPrecipitationDepth,
     UnitOfTime,
     UnitOfVolumetricFlux,
@@ -23,7 +24,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -33,6 +34,9 @@ from .const import (
     KEY_NEXT_60_120,
     KEY_NEXT_120,
     KEY_PRECIPITATION_TYPE,
+    KEY_PRECIPITATION_TYPE_NEARBY,
+    OUTLOOK_STATES,
+    ROLLING_TOTAL_HOURS,
     RW_KEPT,
     RW_SLIDING_KEY,
     START_END_MODE_DURATION,
@@ -56,9 +60,10 @@ from .entity import (
 )
 from .hourly_history import HourlyHistory
 from .options import rain_warning_subentries
-from .radar.isotime import iso
+from .radar.isotime import iso, parse_utc
 from .radar.rain_events import NO_EVENT, ONGOING, UPCOMING, VIEW_KEYS, overall_status
 from .radar import rain_warning
+from .radar.nearby import uniform_nearby, upstream_nearest
 from .precipitation_total import (
     PrecipitationTotalExtraData,
     counted_on_grid,
@@ -171,6 +176,20 @@ HOURLY_HISTORY_SENSOR = SensorEntityDescription(
 )
 
 
+# Rolling totals over the hourly history's RW hours, one per window. They
+# exist with the history only, and only for windows it holds.
+ROLLING_TOTAL_SENSORS = tuple(
+    PrecipitationSensorEntityDescription(
+        key=f"radolan_rw_last_{hours}h",
+        translation_key=f"precipitation_last_{hours}h",
+        **_MM,
+        product_key="rw",
+        sub_key=KEY_AMOUNT,
+    )
+    for hours in ROLLING_TOTAL_HOURS
+)
+
+
 RADVOR_SENSORS = (
     PrecipitationSensorEntityDescription(
         key="radvor_rs_000",
@@ -236,6 +255,26 @@ RADVOR_RV_SENSORS = (
             "window_end": meta.data_end,
         },
     ),
+    # The first three forecast steps, each a 5-minute window counted from the
+    # release time like every "next" window: T..T+5, T+5..T+10, T+10..T+15.
+    *(
+        PrecipitationSensorEntityDescription(
+            key=f"radvor_rv_intensity_{lead:03d}",
+            translation_key=translation_key,
+            **_MMH,
+            product_key="rv",
+            sub_key=f"intensity_{lead:03d}",
+            metadata_attrs_fn=lambda meta: {
+                "window_start": meta.data_start,
+                "window_end": meta.data_end,
+            },
+        )
+        for lead, translation_key in (
+            (5, "precipitation_intensity_next_5_min"),
+            (10, "precipitation_intensity_next_5_10_min"),
+            (15, "precipitation_intensity_next_10_15_min"),
+        )
+    ),
     PrecipitationSensorEntityDescription(
         key="radvor_rv_max_intensity_060",
         translation_key="peak_intensity_next_60_min",
@@ -271,6 +310,19 @@ RADVOR_RV_SENSORS = (
 )
 
 
+# Rain now, expected within the forecast, or none expected: one state for
+# dashboards and automations, from the same detection as "Precipitation start".
+RV_OUTLOOK_SENSOR = PrecipitationSensorEntityDescription(
+    key="radvor_rv_precipitation_outlook",
+    translation_key="precipitation_outlook",
+    icon="mdi:weather-partly-rainy",
+    device_class=SensorDeviceClass.ENUM,
+    options=OUTLOOK_STATES,
+    product_key="rv",
+    sub_key="outlook",
+)
+
+
 HYMECNG_SENSORS = (
     PrecipitationSensorEntityDescription(
         key="hymecng_precipitation_type",
@@ -301,6 +353,18 @@ RAIN_EVENTS_SENSOR = SensorEntityDescription(
 RAIN_WARNING_STATUS_SENSOR = SensorEntityDescription(
     key="rain_warning_status",
     translation_key="rain_warning_status",
+    icon="mdi:umbrella",
+    device_class=SensorDeviceClass.ENUM,
+    options=rain_warning.STATES,
+)
+
+
+# The location's own rain warning (default_rain_warning), on the location's
+# device. Its key is the unique-id suffix the fork's "Rain warning" sensor
+# had, so an install that had it gets its entity back.
+DEFAULT_RAIN_WARNING_SENSOR = SensorEntityDescription(
+    key="rain_warning",
+    translation_key="rain_warning",
     icon="mdi:umbrella",
     device_class=SensorDeviceClass.ENUM,
     options=rain_warning.STATES,
@@ -363,6 +427,63 @@ def _rv_timing_sensors(
     )
 
 
+# The nearest rain within AREA_SCAN_RADIUS_M in the latest analysis, with the
+# neighbourhood evaluation on. Its attributes say where it is heading.
+NEAREST_PRECIPITATION_SENSOR = PrecipitationSensorEntityDescription(
+    key="radvor_rv_nearest_precipitation",
+    translation_key="nearest_precipitation",
+    icon="mdi:map-marker-distance",
+    native_unit_of_measurement=UnitOfLength.KILOMETERS,
+    device_class=SensorDeviceClass.DISTANCE,
+    suggested_display_precision=1,
+    state_class=SensorStateClass.MEASUREMENT,
+    product_key="rv",
+    sub_key="nearest_km",
+    attrs_fn=lambda d: {
+        "bearing": d["nearest_bearing"],
+        "direction": d["nearest_direction"],
+        "approaching": d["approaching"],
+        "closest_approach_km": d["closest_approach_km"],
+        "closest_approach_in": d["closest_approach_in"],
+        "approaching_from": d.get("approach_from"),
+    },
+)
+
+
+def _area_sensors(mode: str) -> tuple[PrecipitationSensorEntityDescription, ...]:
+    """Return the neighbourhood evaluation's sensors for the start/end mode.
+
+    The nearest rain, and when rain starts within AREA_NEAR_RADIUS_M, shown
+    like "Precipitation start" (see _rv_timing_sensors).
+
+    """
+    if mode == START_END_MODE_DURATION:
+        start = PrecipitationSensorEntityDescription(
+            key="radvor_rv_area_precipitation_start",
+            translation_key="area_precipitation_start",
+            native_unit_of_measurement=UnitOfTime.MINUTES,
+            device_class=SensorDeviceClass.DURATION,
+            state_class=SensorStateClass.MEASUREMENT,
+            product_key="rv",
+            sub_key="area_start_in",
+            attrs_fn=lambda d: {"at": d["area_start_at"]},
+        )
+    else:
+        start = PrecipitationSensorEntityDescription(
+            key="radvor_rv_area_precipitation_start",
+            translation_key="area_precipitation_start",
+            device_class=SensorDeviceClass.TIMESTAMP,
+            product_key="rv",
+            sub_key="area_start_at",
+            attrs_fn=lambda d: {"minutes_until": d["area_start_in"]},
+        )
+    return (NEAREST_PRECIPITATION_SENSOR, start)
+
+
+# The sensors that exist only with the neighbourhood evaluation on.
+AREA_SENSOR_KEYS = ("radvor_rv_nearest_precipitation", "radvor_rv_area_precipitation_start")
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -385,6 +506,12 @@ async def async_setup_entry(
         RADVOR_SENSORS
         + RADVOR_RV_SENSORS
         + _rv_timing_sensors(options.start_end_mode)
+        + (RV_OUTLOOK_SENSOR,)
+        + (
+            _area_sensors(options.start_end_mode)
+            if options.neighbourhood_evaluation
+            else ()
+        )
         + HYMECNG_SENSORS
         + RADOLAN_SENSORS
     )
@@ -405,23 +532,32 @@ async def async_setup_entry(
     if options.rain_events:
         entities.append(RainEventsSensor(coordinators["rv"], RAIN_EVENTS_SENSOR))
     else:
-        registry = er.async_get(hass)
-        if entity_id := registry.async_get_entity_id(
-            "sensor", DOMAIN, unique_id_for(entry.entry_id, RAIN_EVENTS_SENSOR.key)
-        ):
-            registry.async_remove(entity_id)
+        _remove_sensor(hass, entry, RAIN_EVENTS_SENSOR.key)
+    # Likewise the location's own rain warning, and the neighbourhood
+    # evaluation's sensors.
+    if (warning := entry.runtime_data.default_warning) is not None:
+        entities.append(
+            RainWarningStatusSensor(coordinators["rv"], DEFAULT_RAIN_WARNING_SENSOR, None, warning)
+        )
+    else:
+        _remove_sensor(hass, entry, DEFAULT_RAIN_WARNING_SENSOR.key)
+    if not options.neighbourhood_evaluation:
+        for key in AREA_SENSOR_KEYS:
+            _remove_sensor(hass, entry, key)
 
     # The hourly history is opt-in too, and goes with its option likewise.
+    # So do the rolling totals summed from it, each only for a window it holds.
     rw = coordinators.get("rw")
     history = getattr(rw, "history", None)
     if rw is not None and isinstance(history, HourlyHistory):
         entities.append(HourlyHistorySensor(rw, history))
     else:
-        registry = er.async_get(hass)
-        if entity_id := registry.async_get_entity_id(
-            "sensor", DOMAIN, unique_id_for(entry.entry_id, HOURLY_HISTORY_SENSOR.key)
-        ):
-            registry.async_remove(entity_id)
+        _remove_sensor(hass, entry, HOURLY_HISTORY_SENSOR.key)
+    for hours, description in zip(ROLLING_TOTAL_HOURS, ROLLING_TOTAL_SENSORS):
+        if rw is not None and isinstance(history, HourlyHistory) and hours <= history.hours_kept:
+            entities.append(RollingTotalSensor(rw, description, history, hours))
+        else:
+            _remove_sensor(hass, entry, description.key)
 
     # Changing the source reloads the entry, so binding once at setup is enough.
     # The unique id does not depend on it, so the entity and its persisted
@@ -458,6 +594,20 @@ async def async_setup_entry(
             ],
             config_subentry_id=subentry.subentry_id,
         )
+
+
+def _remove_sensor(hass: HomeAssistant, entry: ConfigEntry, key: str) -> None:
+    """Remove the entry's sensor ``key`` from the registry, if it is there.
+
+    For a sensor an option turned off, so it goes rather than lingering as
+    "no longer provided".
+
+    """
+    registry = er.async_get(hass)
+    if entity_id := registry.async_get_entity_id(
+        "sensor", DOMAIN, unique_id_for(entry.entry_id, key)
+    ):
+        registry.async_remove(entity_id)
 
 
 class PrecipitationSensorEntity(DwdCoordinatorEntity, SensorEntity):
@@ -636,11 +786,120 @@ class HourlyHistorySensor(DwdCoordinatorEntity, SensorEntity):
         self.async_on_remove(self._history.async_add_listener(self.async_write_ha_state))
 
 
-class RainWarningStatusSensor(RainWarningEntity, SensorEntity):
-    """Rain warning status: dry, soon or rain, and the event it is about."""
+class RollingTotalSensor(DwdCoordinatorEntity, SensorEntity):
+    """The rain of the last ``hours`` RW hours, summed from the hourly history.
+
+    The window ends at the newest hour held (the hour "Precipitation previous
+    hour" shows once it is published) and is unknown until every hour in it
+    is held with data. Available like the other RW sensors: a total that is
+    an hour behind is misreported rather than merely old.
+
+    """
+
+    entity_description: PrecipitationSensorEntityDescription
+
+    # The window moves every hour; it follows from the state's time.
+    _unrecorded_attributes = frozenset({"window_start", "window_end"})
+
+    def __init__(
+        self,
+        coordinator: BaseProductUpdateCoordinator,
+        description: PrecipitationSensorEntityDescription,
+        history: HourlyHistory,
+        hours: int,
+    ) -> None:
+        """Bind the sensor to RW, whose updates it follows, and to its history."""
+        super().__init__(coordinator, description)
+        self._history = history
+        self._hours = hours
+
+    def _end(self) -> datetime | None:
+        """Return the end of the newest hour held, up to the newest one due."""
+        rw = self.coordinator
+        return self._history.newest(rw.grid.at_or_before(dt_util.utcnow() - rw.release_delay))
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the window's rain in mm; unknown while an hour is missing."""
+        return self._history.total(self._end(), self._hours)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the window the total covers (UTC)."""
+        if (end := self._end()) is None:
+            return {"window_start": None, "window_end": None}
+        return {
+            "window_start": iso(end - self._hours * self.coordinator.RELEASE_INTERVAL),
+            "window_end": iso(end),
+        }
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Opt in to HA renaming the entity id in place (2026.11+)."""
+        super().async_entity_id_changed(old_entity_id)
+
+    async def async_added_to_hass(self) -> None:
+        """Load the history, and show hours that join between RW updates."""
+        await super().async_added_to_hass()
+        await self._history.async_state()
+        self.async_on_remove(self._history.async_add_listener(self.async_write_ha_state))
+
+
+class RainWarningStatusSensor(RainWarningEntity, RestoreEntity, SensorEntity):
+    """Rain warning status: dry, soon or rain, and the event it is about.
+
+    ``on_since`` is when the warning turned on (soon or rain) for the event it
+    is about now, kept across restarts with the event id: an automation that
+    ran after that time has already handled the event (the blueprint "DWD
+    Regenwarnung" reads it so a restart does not report the event again).
+
+    """
 
     # The event's id, start and amounts change with every release.
-    _unrecorded_attributes = frozenset(rain_warning.ATTRIBUTES)
+    _unrecorded_attributes = frozenset(
+        (*rain_warning.ATTRIBUTES, "expected_type", "on_since")
+    )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Start without an event the warning is on for; restored when added."""
+        super().__init__(*args, **kwargs)
+        # (event id, when the warning turned on for it); None while dry.
+        self._on: tuple[str, datetime] | None = None
+
+    def _on_since(self, verdict: rain_warning.Verdict) -> datetime | None:
+        """Return when the warning turned on for the verdict's event.
+
+        Now for an event it was not on for before; None while dry. A merged
+        event that gets another id counts as a new one.
+
+        """
+        event_id = (verdict.event or {}).get("id") if verdict.is_on else None
+        if event_id is None:
+            self._on = None
+        elif self._on is None or self._on[0] != event_id:
+            self._on = (event_id, dt_util.utcnow())
+        return None if self._on is None else self._on[1]
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData:
+        """Return the event the warning is on for, to keep ``on_since`` across restarts."""
+        if self._on is None:
+            return RestoredExtraData({"event_id": None, "on_since": None})
+        return RestoredExtraData({"event_id": self._on[0], "on_since": iso(self._on[1])})
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Opt in to HA renaming the entity id in place (2026.11+)."""
+        super().async_entity_id_changed(old_entity_id)
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the event the warning was on for, before the first state."""
+        if (restored := await self.async_get_last_extra_data()) is not None:
+            data = restored.as_dict()
+            event_id, on_since = data.get("event_id"), parse_utc(data.get("on_since"))
+            if isinstance(event_id, str) and on_since is not None:
+                self._on = (event_id, on_since)
+        await super().async_added_to_hass()
 
     @property
     def native_value(self) -> str | None:
@@ -657,14 +916,54 @@ class RainWarningStatusSensor(RainWarningEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the event the warning is about; all None while dry.
 
-        ``event_id`` (the Rain events id), ``start``, and from the event's
-        total ``mm``, ``peak_1h`` and ``peak_10min`` (mm), and its measured
-        ``type`` (None while upcoming). Empty while there is no view. None of
-        it is recorded.
+        ``event_id`` (the Rain events id), ``start``, ``end`` and
+        ``beyond_horizon``, and from the event's total ``mm``, ``peak_1h`` and
+        ``peak_10min`` (mm), and its measured ``type`` (None while upcoming).
+        ``expected_type`` is the measured type when there is one, otherwise
+        HymecNG's estimate: the type of the nearest precipitation within 5 km
+        on the side the rain comes from while RV's neighbourhood evaluation
+        sees it approaching, else the one kind all precipitation around is of
+        (None while dry, or when neither applies). Empty while there is no view. None of it is
+        recorded.
 
         """
         verdict = self._verdict()
-        return {} if verdict is None else verdict.attributes()
+        if verdict is None:
+            return {}
+        attrs = verdict.attributes()
+        attrs["expected_type"] = (
+            None if verdict.state == rain_warning.DRY else attrs["type"] or self._nearby_type()
+        )
+        attrs["on_since"] = iso(self._on_since(verdict))
+        return attrs
+
+    def _nearby_type(self) -> str | None:
+        """Return the type of the precipitation coming towards the location.
+
+        HymecNG's nearest precipitation of each sector (read while the entry
+        tracks rain events), taken on the side RV's neighbourhood evaluation
+        says the rain comes from, while it approaches. Without that (rain
+        forming overhead, moving slowly, or no precipitation on that side),
+        the kind all precipitation around is of, when it lies in at least
+        three directions and is all one kind (uniform_nearby). None
+        otherwise, and while HymecNG has no recent enough data.
+
+        """
+        coordinators = self.coordinator.config_entry.runtime_data.coordinators
+        hymecng = coordinators.get("hymecng")
+        if hymecng is None or hymecng.data is None or not hymecng.data_is_reportable:
+            return None
+        sectors = hymecng.data.data.get(KEY_PRECIPITATION_TYPE_NEARBY)
+        if not isinstance(sectors, dict):
+            return None
+        rv = coordinators.get("rv")
+        if rv is not None and rv.data is not None and rv.data_is_reportable:
+            from_bearing = rv.data.data.get("approach_from_bearing")
+            if rv.data.data.get("approaching") and from_bearing is not None:
+                found = upstream_nearest(sectors, from_bearing)
+                if found is not None:
+                    return found
+        return uniform_nearby(sectors)
 
 
 class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity):

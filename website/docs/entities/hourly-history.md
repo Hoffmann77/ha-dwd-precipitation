@@ -90,6 +90,28 @@ With *Fetch missing data from DWD* on, radar steps missed after the newest
 hour (for example during a restart) are fetched too. Steps in `measured`
 before the newest hour may stay `null`; the hour covers them.
 
+## Rolling totals
+
+With the history on, the integration also adds a total for each of the
+windows 2, 3, 6, 9, 12, 36, 48 and 72 hours that the history holds:
+`Precipitation last 2h` (`sensor.<name>_precipitation_last_2h`) to
+`Precipitation last 72h`. With *Hours to keep* at 12, say, you get the totals
+up to `last 12h`. There is no `last 24h` among them: that one is DWD's own
+24-hour analysis, [`Precipitation last 24h`](radolan.md).
+
+Each total is the rain of that many clock hours, ending at the newest hour
+held, in mm. It is `unknown` until every hour of its window is held with data,
+because a total with a gap would show less rain than fell. After turning the
+history on, the totals fill up as the missing hours are fetched; without
+*Fetch missing data from DWD*, a window fills up only as the hours pass.
+
+| Attribute | Meaning |
+|-----------|---------|
+| `window_start` / `window_end` | Start and end of the hours summed, ISO-8601 UTC |
+
+Like `Precipitation previous hour`, a total turns `unavailable` when DWD's
+newest hour is overdue.
+
 ## Example: the rain of the last 6 hours
 
 ```jinja
@@ -98,4 +120,5 @@ before the newest hour may stay `null`; the hour covers them.
 {{ ends | map('extract', h) | reject('none') | sum | round(1) }}
 ```
 
-Check `missing` as well if the result must cover all six hours.
+Check `missing` as well if the result must cover all six hours, or use
+[`Precipitation last 6h`](#rolling-totals), which does both.

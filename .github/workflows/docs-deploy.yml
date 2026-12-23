@@ -5,7 +5,10 @@ name: Docs deploy
 # the latest release, so it deploys when a release is published; run it by
 # hand to republish a docs-only fix (pick the release tag, or main).
 #
-# Needs Settings -> Pages -> Source: "GitHub Actions".
+# Needs Settings -> Pages -> Source: "GitHub Actions". Runs only in the
+# repository whose site it is: a fork without Pages would fail at
+# configure-pages ("Get Pages site failed"), and its docs links point to
+# that site anyway (manifest "documentation").
 
 on:
   release:
@@ -23,14 +26,15 @@ concurrency:
 jobs:
   build:
     name: Build docs
+    if: github.repository == 'Hoffmann77/ha-dwd-precipitation'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
         working-directory: website
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: website/.nvmrc
           cache: npm
@@ -39,8 +43,8 @@ jobs:
         run: npm ci
       - name: Build (en + de)
         run: npm run build
-      - uses: actions/configure-pages@v6
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: website/build
 
@@ -57,4 +61,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

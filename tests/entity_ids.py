@@ -46,12 +46,27 @@ NEW_SINCE_2026_10_0 = {
     "radvor_rv_intensity_000": "precipitation_intensity_now",
     "radvor_rs_000_120": "precipitation_next_120_min",
     "radvor_rv_max_intensity_000_120": "peak_intensity_next_120_min",
+    "radvor_rv_intensity_005": "precipitation_intensity_next_5_min",
+    "radvor_rv_intensity_010": "precipitation_intensity_next_5_10_min",
+    "radvor_rv_intensity_015": "precipitation_intensity_next_10_15_min",
+    "radvor_rv_precipitation_outlook": "precipitation_outlook",
+    # The neighbourhood evaluation's, with the ids the fork gave them.
+    "radvor_rv_nearest_precipitation": "nearest_precipitation",
+    "radvor_rv_area_precipitation_start": "precipitation_start_nearby",
 }
 
 # Added since 2026.10.0, behind an option that is off by default, so a new
 # install does not get them unless it turns them on. No released id is theirs.
 OPT_IN_SINCE_2026_10_0 = {
     "radolan_rw_history": "hourly_precipitation_history",
+    "radolan_rw_last_2h": "precipitation_last_2h",
+    "radolan_rw_last_3h": "precipitation_last_3h",
+    "radolan_rw_last_6h": "precipitation_last_6h",
+    "radolan_rw_last_9h": "precipitation_last_9h",
+    "radolan_rw_last_12h": "precipitation_last_12h",
+    "radolan_rw_last_36h": "precipitation_last_36h",
+    "radolan_rw_last_48h": "precipitation_last_48h",
+    "radolan_rw_last_72h": "precipitation_last_72h",
 }
 
 # Added since 2026.10.0: one pair per rain-warning subentry, on the warning's
