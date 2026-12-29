@@ -61,6 +61,7 @@ jobs:
         if: steps.release.outputs.has_asset != 'true'
         with:
           ref: ${{ steps.release.outputs.ref }}
+          persist-credentials: false
 
       - name: Stamp the release version into manifest.json
         if: steps.release.outputs.has_asset != 'true'

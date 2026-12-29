@@ -28,6 +28,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       - name: Install the HA environment (the script imports the product classes)
         run: uv sync --locked --only-group ha-test
@@ -77,9 +79,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COUNT: ${{ steps.streak.outputs.count }}
         run: |
           TITLE="DWD release-delay drift detected"
-          BODY="The scheduled release-delay check reported a product whose observed availability delay drifts too far from the configured RELEASE_DELAY (or a product could not be measured), on ${{ steps.streak.outputs.count }} consecutive runs. Review the run and, if DWD's publication lag has changed, update the product's RELEASE_DELAY. Run: $RUN_URL"
+          BODY="The scheduled release-delay check reported a product whose observed availability delay drifts too far from the configured RELEASE_DELAY (or a product could not be measured), on $COUNT consecutive runs. Review the run and, if DWD's publication lag has changed, update the product's RELEASE_DELAY. Run: $RUN_URL"
           num=$(gh issue list --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')
           if [ -n "$num" ]; then
             gh issue comment "$num" --body "$BODY"
