@@ -6,6 +6,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import timedelta
+from typing import cast
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -13,17 +14,12 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .coordinator import BaseProductUpdateCoordinator
-from .options import (
-    DwdOptions,
-    rain_warning_rule,
-    rain_warning_subentries,
-    tracks_rain_events,
-)
+from .options import DwdOptions, rain_warning_rule, rain_warning_subentries
 from .radar.rain_warning import RainWarning
 from .utils import DownloadCache
 from .const import CONF_DRY_STREAK_SOURCE, LEGACY_DRY_STREAK_SOURCE, PLATFORMS
-from .hourly_history import HourlyHistory
-from .rain_events_tracker import RainEventsTracker
+from .hourly_history import HourlyHistory, build_hourly_history
+from .rain_events_tracker import RainEventsTracker, build_rain_tracker
 from .save_deadline import SaveDeadline
 from .products import (
     RadvorRS,
@@ -62,9 +58,19 @@ class DwdRuntimeData:
 
     coordinators: dict[str, BaseProductUpdateCoordinator]
     options: DwdOptions
+    # Both None when the entry's options and rain warnings do not use them.
+    hourly_history: HourlyHistory | None = None
+    rain_tracker: RainEventsTracker | None = None
     # One per rain-warning subentry, by subentry id: the memory its two
     # entities share (see RainWarning).
     rain_warnings: dict[str, RainWarning] = field(default_factory=dict)
+
+
+def _product[P: BaseProductUpdateCoordinator](
+    coordinators: dict[str, BaseProductUpdateCoordinator], cls: type[P]
+) -> P:
+    """Return the entry's coordinator of product ``cls``, typed as such."""
+    return cast(P, coordinators[cls.PRODUCT_KEY])
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: DwdConfigEntry) -> bool:
@@ -98,30 +104,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: DwdConfigEntry) -> bool:
     for coordinator in product_coordinators:
         if isinstance(coordinator, WholeFileProduct):
             coordinator.download_cache = downloads
-    # Rain events take each measured step's type from HymecNG.
+    # What follows products across releases, built once every product exists and
+    # before the first refresh. Their stores write idle data together.
     by_key = {c.PRODUCT_KEY: c for c in product_coordinators}
-    rv, hymecng = by_key.get(RadvorRV.PRODUCT_KEY), by_key.get(HymecNG.PRODUCT_KEY)
-    if (
-        isinstance(rv, RadvorRV)
-        and isinstance(hymecng, HymecNG)
-        and rv.rain_tracker is not None
-    ):
-        hymecng.attach_rain_tracker(rv.rain_tracker)
-    # The entry's stores write idle data together, at one fixed deadline.
     save_deadline = SaveDeadline()
-    if isinstance(rv, RadvorRV) and rv.rain_tracker is not None:
-        rv.rain_tracker.save_deadline = save_deadline
-    rw = by_key.get(RadolanRW.PRODUCT_KEY)
-    if isinstance(rw, RadolanRW) and rw.history is not None:
-        rw.history.save_deadline = save_deadline
-        # Rain events fill their measured steps back to the newest RW hour,
-        # when the history may fetch: the two then join without a gap.
-        if (
-            isinstance(rv, RadvorRV)
-            and rv.rain_tracker is not None
-            and options.hourly_history_fetch
-        ):
-            rv.rain_tracker.attach_rw_hours(rw.history.newest_held)
+    history = build_hourly_history(
+        hass, entry, _product(by_key, RadolanRW), save_deadline
+    )
+    tracker = build_rain_tracker(
+        hass,
+        entry,
+        _product(by_key, RadvorRV),
+        _product(by_key, HymecNG),
+        history,
+        save_deadline,
+    )
 
     # Refresh every product concurrently. async_refresh() records a failure on
     # the coordinator instead of raising, so one dead product cannot veto the
@@ -157,19 +154,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: DwdConfigEntry) -> bool:
     for coordinator in product_coordinators:
         coordinator.async_track_releases()
 
-    if not tracks_rain_events(entry, options):
+    if tracker is None:
         # Neither the option nor a rain warning uses it any more: drop what the
         # tracker stored, so using it again starts clean rather than from a
         # state days out of date.
         await RainEventsTracker.async_remove(hass, entry.entry_id)
-    if not options.hourly_history:
+    if history is None:
         # Likewise the hourly history: turning it on again starts clean.
         await HourlyHistory.async_remove(hass, entry.entry_id)
 
     entry.runtime_data = DwdRuntimeData(
         by_key,
         options,
-        {
+        hourly_history=history,
+        rain_tracker=tracker,
+        rain_warnings={
             subentry.subentry_id: RainWarning(rain_warning_rule(subentry.data))
             for subentry in rain_warning_subentries(entry)
         },
@@ -227,8 +226,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: DwdConfigEntry) -> bool
 
     Called when the entry is disabled, deleted or reloaded. Removes the sensor
     platforms; the coordinators cancel their timers, and the rain-events
-    tracker and the hourly history save their state through callbacks they registered with the entry, so
-    nothing needs doing here for them.
+    tracker and the hourly history save their state, through callbacks they
+    registered with the entry, so nothing needs doing here for them.
 
     """
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

@@ -35,7 +35,7 @@ dry_streak.py         DryStreak: the anchor, the gap hours and the order of
                       sensor.py only hands it readings, stores and shows it.
 hourly_history.py     HourlyHistory: the entry's RW hours (store, fill,
                       view) for the "Hourly precipitation history" sensor;
-                      owned by the RW coordinator (see "Hourly history").
+                      follows the RW coordinator (see "Hourly history").
 precipitation_total.py
                       RunningTotal: the total, its pending backfill and the
                       order of its steps; plus the persisted payload and the
@@ -113,8 +113,11 @@ poll loop.
    fetch any past release (the totals' backfill) without moving the
    coordinator. What adopting a release should also do goes in
    `_async_on_new_release(release, data, metadata)`, called once per adopted
-   release before it is published, never raising: RV feeds the rain-events
-   tracker there, and HymecNG hands it each release's type.
+   release before it is published, never raising. What follows a product across
+   releases (the rain-events tracker, the hourly history) is no business of
+   the product: it listens (`async_add_release_listener`, wired in setup),
+   awaited from that hook, so what it adds to `data` is published with the
+   release. A result that is ready later goes in with `async_amend(key, value)`.
 4. The coordinator wraps those in a `CoordinatorData`. Every product has the
    same shape: `data` and `metadata` are dicts keyed by the same sub-keys
    (`KEY_*` in `const.py`, except RV's own), `metadata` holding each value's `ProductMetadata`
@@ -793,12 +796,14 @@ The `Rain events` sensor (`sensor.<device>_rain_events`, key
 attributes, a contract with blueprints: field names and semantics in the
 docs page `website/docs/entities/rain-events.md`. `radar/rain_events.py` holds the logic;
 `RainEventsTracker` (`rain_events_tracker.py`) its life in HA (store, fill,
-save policy, warnings); `RadvorRV` only hands it each adopted release in
-`_async_on_new_release` and lends it an analysis fetch and a publish
-callback, `HymecNG` (attached at setup) each adopted release's type and a
-type fetch; `RainEventsSensor` in sensor.py is the entity.
+save policy, warnings); `RainEventsSensor` in sensor.py is the entity. The
+tracker is `entry.runtime_data.rain_tracker`. `build_rain_tracker` makes it in
+one go at setup, once every product exists and before the first refresh: every
+part is a required keyword (an absent one an explicit `None`), so a forgotten
+part is a `TypeError` rather than a gap in the events. It listens to the
+releases of RV and HymecNG, which do not know about it.
 
-- **Built when needed.** `RadvorRV.__init__` builds a tracker only when
+- **Built when needed.** `build_rain_tracker` builds a tracker only when
   `tracks_rain_events(entry, options)`: the `rain_events` option (Advanced,
   default off) or any rain-warning subentry (ADR 0013; ADR 0006 had the
   option gate all of it). Without one there is nothing to track, so an entry
@@ -821,8 +826,8 @@ type fetch; `RainEventsSensor` in sensor.py is the entity.
   newest RW hour. That is retention only (`_prune`): the timeline, the fill
   and the events still use the published hour and `_keep_from`, and a test
   asserts the events are the same with 12. With an hourly history that may
-  fetch, setup lends the tracker the newest RW hour held
-  (`attach_rw_hours`), and the fill round also fetches the unknown steps of
+  fetch, the tracker is built with the newest RW hour held
+  (`newest_rw_hour`), and the fill round also fetches the unknown steps of
   `measured` after it (`late_steps_to_fill`), after the published hour's
   analyses and types, within the same budget. They are recorded with
   `record_late`: shown in `measured`, but in `state.late`, which
@@ -902,11 +907,13 @@ keeps, for blueprints that sum rain over many hours (ADR 0014):
   `hourly_history_hours` (1-168, default 72) and `hourly_history_fetch`
   (default on). Off removes the entity from the registry and setup deletes
   the store, like Rain events.
-- **Owned by the RW coordinator** (`RadolanRW.history`), never by an entity:
+- **Follows the RW coordinator**, never an entity (`build_hourly_history` at
+  setup; `entry.runtime_data.hourly_history`, and `RadolanRW.history` for the
+  lookup below):
   the total can be disabled, and the history must not depend on it. Not on
   `RadolanRW10`, which inherits from `RadolanRW`: its sliding hours are not
   clock hours.
-- **Kept, not fetched again.** `_async_on_new_release` records the adopted
+- **Kept, not fetched again.** Its release listener records the adopted
   hour; `RadolanRW.async_fetch_release` records every hour another caller
   downloads (the total's backfill, the dry streak's gap check) and answers an
   hour already held from the history, with the clock-hour window as metadata.
@@ -915,7 +922,7 @@ keeps, for blueprints that sum rain over many hours (ADR 0014):
   history's `ReleaseBacklog` (see "Missed releases") for the missing hours
   OpenData still keeps (`RW_KEPT`, in `const.py`), with one INFO per run of
   rounds with a failure. Its list is recomputed from the hours held, not
-  stored. The fill downloads through `_async_fetch_hour`, past the lookup.
+  stored. The fill downloads through `async_download_hour`, past the lookup.
 - **View.** The window ends at the newest RW hour *due*
   (`schedule.latest_due(now)`), so a late hour shows in
   `missing` instead of vanishing. `hours` maps each held hour's end to its mm

@@ -13,7 +13,7 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ATTRIBUTION, DOMAIN
+from .const import ATTRIBUTION, DOMAIN, KEY_RAIN_EVENTS
 from .coordinator import BaseProductUpdateCoordinator, ProductMetadata
 from .radar.rain_warning import RainWarning, Verdict
 
@@ -218,5 +218,5 @@ class RainWarningEntity(DwdCoordinatorEntity):
         if self.coordinator.data is None:
             return None
         return self._warning.evaluate(
-            self.coordinator.data.data.get("rain_events"), dt_util.utcnow()
+            self.coordinator.data.data.get(KEY_RAIN_EVENTS), dt_util.utcnow()
         )

@@ -525,7 +525,7 @@ async def test_unloading_writes_the_rain_events_state(
     with _patched_products():
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-    tracker = entry.runtime_data.coordinators["rv"]._rain_tracker
+    tracker = entry.runtime_data.rain_tracker
     tracker.state = RainEventsState(base=datetime(2025, 6, 1, 12, 0, tzinfo=timezone.utc))
 
     assert await hass.config_entries.async_unload(entry.entry_id)
@@ -552,8 +552,8 @@ async def test_rain_events_sensor_with_the_option(make_entry, hass: HomeAssistan
     """With the option on, the view is its own sensor's attributes."""
     entry = make_entry({"rain_events": True})
 
-    tracker = AsyncMock(return_value=RAIN_VIEW)
-    with _patched_products(), patch.object(RainEventsTracker, "async_track", new=tracker):
+    track = AsyncMock(return_value=RAIN_VIEW)
+    with _patched_products(), patch.object(RainEventsTracker, "async_track", new=track):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
@@ -563,11 +563,9 @@ async def test_rain_events_sensor_with_the_option(make_entry, hass: HomeAssistan
     assert state.attributes["schema"] == 1
     assert state.attributes["events"] == RAIN_VIEW["events"]
     assert state.attributes["options"] == ["none", "upcoming", "ongoing"]
-    coordinators = entry.runtime_data.coordinators
-    assert coordinators["rv"]._rain_tracker is not None
-    # HymecNG gives every measured step its type.
-    assert coordinators["hymecng"]._rain_tracker is coordinators["rv"]._rain_tracker
-    assert coordinators["rv"]._rain_tracker._fetch_type is not None
+    # HymecNG gives every measured step its type: what it adopted is recorded.
+    tracker = entry.runtime_data.rain_tracker
+    assert tracker is not None and "snow" in tracker.state.types.values()
 
     flag = _state_for(hass, entry, "radvor_rv_precipitation_expected_120", "binary_sensor")
     assert "rain_events" not in flag.attributes
@@ -591,8 +589,7 @@ async def test_rain_events_off_runs_no_tracker_and_leaves_nothing(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-    assert entry.runtime_data.coordinators["rv"]._rain_tracker is None
-    assert entry.runtime_data.coordinators["hymecng"]._rain_tracker is None
+    assert entry.runtime_data.rain_tracker is None
     assert er.async_get(hass).async_get_entity_id("sensor", DOMAIN, unique_id) is None
     assert key not in hass_storage
 

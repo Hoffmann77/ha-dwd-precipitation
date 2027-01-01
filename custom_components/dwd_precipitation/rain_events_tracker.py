@@ -1,12 +1,12 @@
 """The rain-events tracker of one config entry: store, fill, track, publish.
 
 radar/rain_events.py is the pure logic; this is its life in Home Assistant.
-The RV coordinator hands it every release it adopts and lends it two things:
-a way to fetch one missed analysis, and a way to publish a view that is ready
-after the RV update (a background fill). The HymecNG coordinator hands it the
-precipitation type of every release it adopts, and lends it a way to fetch a
-missed one. Everything else, from the Store to the save policy and the
-once-per-run warnings, lives here.
+The tracker combines three products: how much it rained in each step (RV),
+what fell (HymecNG), and up to which hour the gauge-adjusted hours reach (RW,
+through the hourly history, if the entry keeps one). It is built with a way
+to get each of them and listens to the releases RV and HymecNG adopt; neither
+knows it is there. Everything else, from the Store to the save policy and the
+once-per-run warnings, lives here. build_rain_tracker does the wiring.
 
 """
 
@@ -16,14 +16,16 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
-from typing import Any
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN
+from .const import DOMAIN, KEY_PRECIPITATION_TYPE, KEY_RAIN_EVENTS
+from .options import tracks_rain_events
 from .save_deadline import SaveDeadline
 from .radar.rain_events import (
     RainEventsState,
@@ -39,6 +41,10 @@ from .radar.rain_events import (
     wet_step_milli,
 )
 from .utils import FailureLatch
+
+if TYPE_CHECKING:
+    from .hourly_history import HourlyHistory
+    from .products import HymecNG, RadvorRV
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -112,18 +118,31 @@ class RainEventsTracker:
         hass: HomeAssistant,
         entry: ConfigEntry,
         threshold_mmh: float,
+        *,
         fetch_analysis: Callable[[datetime], Awaitable[float | None]],
+        fetch_type: Callable[[datetime], Awaitable[str | None]] | None,
+        newest_rw_hour: Callable[[], datetime | None] | None,
         publish: Callable[[RainEventsView], None],
-        store: Store | None = None,
+        save_deadline: SaveDeadline,
     ) -> None:
         """Set up the tracker; nothing is loaded before the first release.
 
-        ``threshold_mmh`` is the rain_event_threshold option,
-        ``fetch_analysis`` fetches one missed measured step and ``publish``
-        shows a view finished in the background (both lent by RadvorRV). Writes
-        the state once more when the entry unloads: an options change reloads
-        the entry, and the new tracker must read the current state, not one a
-        pending delayed save still holds.
+        Every part is named, and one the entry does not have is an explicit
+        None, so a part that was forgotten fails here instead of leaving a gap
+        in the events. ``threshold_mmh`` is the rain_event_threshold option.
+        ``fetch_analysis`` gets the amount of one missed measured step (None:
+        no data for the cell) and ``fetch_type`` its precipitation type
+        (None as an argument: types are not filled). ``newest_rw_hour`` returns
+        the end of the newest RW hour held, None before the first; missed
+        steps of ``measured`` after it are then fetched too, so a blueprint can
+        join the two without a gap (None as an argument: they are not).
+        ``publish`` shows a view finished in the background, and
+        ``save_deadline`` is when idle data is written, shared with the entry's
+        other stores.
+
+        Writes the state once more when the entry unloads: an options change
+        reloads the entry, and the new tracker must read the current state,
+        not one a pending delayed save still holds.
 
         """
         self._hass = hass
@@ -132,17 +151,12 @@ class RainEventsTracker:
         # reloads the entry, and the tracker starts new events for it.
         self._milli = wet_step_milli(threshold_mmh)
         self._fetch_analysis = fetch_analysis
-        # Lent by the HymecNG coordinator (attach_types); None without one.
-        self._fetch_type: Callable[[datetime], Awaitable[str | None]] | None = None
-        # The end of the newest RW hour the entry holds (attach_rw_hours);
-        # None without an hourly history that may fetch.
-        self._newest_rw_hour: Callable[[], datetime | None] | None = None
+        self._fetch_type = fetch_type
+        self._newest_rw_hour = newest_rw_hour
         self._publish = publish
-        self.store = store if store is not None else rain_events_store(hass, entry.entry_id)
+        self.store = rain_events_store(hass, entry.entry_id)
         self.state: RainEventsState | None = None
-        # When an idle state is written; setup replaces it with the one the
-        # entry's other stores share, so they write together.
-        self.save_deadline = SaveDeadline()
+        self.save_deadline = save_deadline
         # RV and HymecNG both reach the state; it is loaded only once.
         self._load_lock = asyncio.Lock()
         self._saved_ended: str | None = None
@@ -155,27 +169,27 @@ class RainEventsTracker:
         self._track_latch = FailureLatch()
         entry.async_on_unload(self.async_save)
 
-    def attach_types(
-        self, fetch_type: Callable[[datetime], Awaitable[str | None]]
+    async def async_on_rv_release(
+        self, release: datetime, data: dict[str, Any], metadata: dict[str, Any]
     ) -> None:
-        """Let the tracker fill missed precipitation types with ``fetch_type``.
+        """Add the view to the release RV is about to publish (its listener).
 
-        Called at setup with the HymecNG coordinator's fetch of one past
-        release's type for the location (None when the file has none).
-
-        """
-        self._fetch_type = fetch_type
-
-    def attach_rw_hours(self, newest: Callable[[], datetime | None]) -> None:
-        """Fill the steps of ``measured`` back to the newest RW hour, too.
-
-        Called at setup when the entry keeps an hourly history and may fetch.
-        ``newest`` returns the end of the newest RW hour held (None before
-        the first); steps after it that the tracker missed are fetched after
-        the published hour's, so a blueprint can join the two without a gap.
+        Under KEY_RAIN_EVENTS, so the Rain events sensor and the rain warnings
+        change together with the other RV sensors.
 
         """
-        self._newest_rw_hour = newest
+        data[KEY_RAIN_EVENTS] = await self.async_track(release, metadata)
+
+    async def async_on_type_release(
+        self, release: datetime, data: dict[str, Any], metadata: dict[str, Any]
+    ) -> None:
+        """Record the type of a release HymecNG adopted (its listener).
+
+        The type is that of the moment ``release``, so it belongs to the
+        measured step ending then.
+
+        """
+        await self.async_record_type(release, data[KEY_PRECIPITATION_TYPE])
 
     def _late_to_fill(self, state: RainEventsState, base: datetime) -> list[datetime]:
         """Return the steps before the window worth fetching; none without RW hours."""
@@ -186,8 +200,7 @@ class RainEventsTracker:
     async def async_record_type(self, release: datetime, label: str | None) -> None:
         """Record the HymecNG type of ``release``, the moment its step ends.
 
-        Called by the HymecNG coordinator for every release it adopts, usually
-        before RV adopts the same release; the type is published with the next
+        Called for every release HymecNG adopts, usually before RV adopts the same release; the type is published with the next
         view the tracker computes. Never raises: a failure is logged once, like
         any tracker failure, and costs only the type.
 
@@ -462,3 +475,42 @@ class RainEventsTracker:
         """
         if self.state is not None:
             await self.store.async_save(self.state.as_dict())
+
+
+def build_rain_tracker(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    rv: RadvorRV,
+    hymecng: HymecNG,
+    history: HourlyHistory | None,
+    save_deadline: SaveDeadline,
+) -> RainEventsTracker | None:
+    """Return the entry's rain-events tracker; None if nothing uses one.
+
+    Called once at setup, when every product exists and before the first
+    refresh, so the tracker sees each release RV and HymecNG adopt. Built for
+    the rain_events option or a rain warning (tracks_rain_events). ``history``
+    is the entry's hourly history; the tracker fills back to its newest hour
+    only if that one may fetch too.
+
+    """
+    options = rv.options
+    if not tracks_rain_events(entry, options):
+        return None
+    tracker = RainEventsTracker(
+        hass,
+        entry,
+        options.rain_event_threshold,
+        fetch_analysis=rv.async_fetch_analysis,
+        fetch_type=hymecng.async_fetch_type,
+        newest_rw_hour=(
+            history.newest_held
+            if history is not None and options.hourly_history_fetch
+            else None
+        ),
+        publish=partial(rv.async_amend, KEY_RAIN_EVENTS),
+        save_deadline=save_deadline,
+    )
+    rv.async_add_release_listener(tracker.async_on_rv_release)
+    hymecng.async_add_release_listener(tracker.async_on_type_release)
+    return tracker

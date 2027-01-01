@@ -56,7 +56,11 @@ Coordinator, mit seinem eigenen Zeitplan.
 Veröffentlichung abrufen lässt, ohne den Coordinator zu bewegen; das
 Nachholen der Summen und die Lückenprüfung des Trockenzählers verlassen sich
 darauf. Was die Übernahme einer Veröffentlichung sonst noch tun soll, gehört
-in `_async_on_new_release`, das nie eine Ausnahme wirft.
+in `_async_on_new_release`, das nie eine Ausnahme wirft. Was ein Produkt über
+Veröffentlichungen hinweg verfolgt (der Regenereignis-Tracker, der stündliche
+Verlauf), meldet sich bei der Einrichtung als Listener für Veröffentlichungen
+an; das Produkt kennt es nicht, und was ein Listener den Daten hinzufügt, wird
+zusammen mit der Veröffentlichung sichtbar.
 
 ## Veröffentlichungszeitpunkte {#release-timing}
 

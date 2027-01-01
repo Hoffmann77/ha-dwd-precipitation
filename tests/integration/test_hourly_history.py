@@ -17,14 +17,16 @@ from custom_components.dwd_precipitation.entity import unique_id_for
 from custom_components.dwd_precipitation.hourly_history import (
     HOURLY_HISTORY_STORE_VERSION,
     HourlyHistoryState,
+    build_hourly_history,
     hour_window,
     missing_hours,
 )
 from custom_components.dwd_precipitation.precipitation_total import (
     PrecipitationTotalExtraData,
 )
-from custom_components.dwd_precipitation.products import RadolanRW, RadolanRW10
+from custom_components.dwd_precipitation.products import RadolanRW
 from custom_components.dwd_precipitation.release_grid import ReleaseGrid
+from custom_components.dwd_precipitation.save_deadline import SaveDeadline
 from custom_components.dwd_precipitation.sensor import HourlyHistorySensor
 
 from tests.entity_ids import OPT_IN_SINCE_2026_10_0, RELEASED_2026_10_0_IDS
@@ -102,15 +104,26 @@ def test_the_state_round_trips_and_rejects_damage() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_only_the_hourly_product_has_a_history(make_coordinator) -> None:
-    assert make_coordinator(RadolanRW, ON).history is not None
-    assert make_coordinator(RadolanRW10, ON).history is None
-    assert make_coordinator(RadolanRW).history is None
+@pytest.fixture
+def make_rw(make_coordinator):
+    """Return a factory: an RW coordinator with its history, wired as at setup."""
+
+    def _make(options=None, *, entry=None) -> RadolanRW:
+        rw = make_coordinator(RadolanRW, options, entry=entry)
+        build_hourly_history(rw.hass, rw.config_entry, rw, SaveDeadline())
+        return rw
+
+    return _make
+
+
+def test_without_the_option_there_is_no_history(make_rw) -> None:
+    assert make_rw(ON).history is not None
+    assert make_rw().history is None
 
 
 @pytest.mark.asyncio
-async def test_an_adopted_release_is_kept_and_old_hours_dropped(make_coordinator) -> None:
-    rw = make_coordinator(RadolanRW, {**ON, "hourly_history_hours": 3, "hourly_history_fetch": False})
+async def test_an_adopted_release_is_kept_and_old_hours_dropped(make_rw) -> None:
+    rw = make_rw({**ON, "hourly_history_hours": 3, "hourly_history_fetch": False})
     for k in range(5):
         await _adopt(rw, T + k * HOUR, mm=float(k))
 
@@ -118,8 +131,8 @@ async def test_an_adopted_release_is_kept_and_old_hours_dropped(make_coordinator
 
 
 @pytest.mark.asyncio
-async def test_missing_hours_are_fetched_newest_first(make_coordinator) -> None:
-    rw = make_coordinator(RadolanRW, {**ON, "hourly_history_hours": 4})
+async def test_missing_hours_are_fetched_newest_first(make_rw) -> None:
+    rw = make_rw({**ON, "hourly_history_hours": 4})
     fetch = _rw_file(rain=lambda t: t.hour / 10)
     with patch.object(RadolanRW, "_fetch_and_parse", new=fetch):
         await _adopt(rw, T)
@@ -129,8 +142,8 @@ async def test_missing_hours_are_fetched_newest_first(make_coordinator) -> None:
 
 
 @pytest.mark.asyncio
-async def test_only_hours_opendata_keeps_are_fetched(make_coordinator) -> None:
-    rw = make_coordinator(RadolanRW, {**ON, "hourly_history_hours": 72})
+async def test_only_hours_opendata_keeps_are_fetched(make_rw) -> None:
+    rw = make_rw({**ON, "hourly_history_hours": 72})
     fetch = _rw_file()
     with patch.object(RadolanRW, "_fetch_and_parse", new=fetch):
         await _adopt(rw, T)
@@ -141,9 +154,9 @@ async def test_only_hours_opendata_keeps_are_fetched(make_coordinator) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_hour_dwd_does_not_have_does_not_hold_up_the_older_ones(make_coordinator, caplog) -> None:
+async def test_an_hour_dwd_does_not_have_does_not_hold_up_the_older_ones(make_rw, caplog) -> None:
     caplog.set_level("INFO")
-    rw = make_coordinator(RadolanRW, {**ON, "hourly_history_hours": 4})
+    rw = make_rw({**ON, "hourly_history_hours": 4})
     fetch = _rw_file(missing={T - 2 * HOUR}, error=http_error(404))
     with patch.object(RadolanRW, "_fetch_and_parse", new=fetch):
         await _adopt(rw, T)
@@ -157,8 +170,8 @@ async def test_an_hour_dwd_does_not_have_does_not_hold_up_the_older_ones(make_co
 
 
 @pytest.mark.asyncio
-async def test_an_outage_ends_the_round_and_is_retried(make_coordinator, caplog) -> None:
-    rw = make_coordinator(RadolanRW, {**ON, "hourly_history_hours": 4})
+async def test_an_outage_ends_the_round_and_is_retried(make_rw, caplog) -> None:
+    rw = make_rw({**ON, "hourly_history_hours": 4})
     fetch = _rw_file(missing={T - 2 * HOUR})
     with patch.object(RadolanRW, "_fetch_and_parse", new=fetch):
         await _adopt(rw, T)
@@ -172,8 +185,8 @@ async def test_an_outage_ends_the_round_and_is_retried(make_coordinator, caplog)
 
 
 @pytest.mark.asyncio
-async def test_without_the_fetch_option_nothing_is_downloaded(make_coordinator) -> None:
-    rw = make_coordinator(RadolanRW, {**ON, "hourly_history_fetch": False})
+async def test_without_the_fetch_option_nothing_is_downloaded(make_rw) -> None:
+    rw = make_rw({**ON, "hourly_history_fetch": False})
     fetch = _rw_file()
     with patch.object(RadolanRW, "_fetch_and_parse", new=fetch):
         await _adopt(rw, T)
@@ -185,8 +198,8 @@ async def test_without_the_fetch_option_nothing_is_downloaded(make_coordinator) 
 
 
 @pytest.mark.asyncio
-async def test_a_held_hour_is_not_downloaded_again(make_coordinator) -> None:
-    rw = make_coordinator(RadolanRW, {**ON, "hourly_history_fetch": False})
+async def test_a_held_hour_is_not_downloaded_again(make_rw) -> None:
+    rw = make_rw({**ON, "hourly_history_fetch": False})
     await _adopt(rw, T, mm=1.2)
     fetch = _rw_file()
     with patch.object(RadolanRW, "_fetch_and_parse", new=fetch):
@@ -199,22 +212,22 @@ async def test_a_held_hour_is_not_downloaded_again(make_coordinator) -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_data_for_the_cell_is_held_as_null(make_coordinator) -> None:
-    rw = make_coordinator(RadolanRW, {**ON, "hourly_history_fetch": False})
+async def test_no_data_for_the_cell_is_held_as_null(make_rw) -> None:
+    rw = make_rw({**ON, "hourly_history_fetch": False})
     await _adopt(rw, T, mm=None)
     assert rw.history.state.hours == {T: None}
     assert rw.history.view(T)["hours"] == {T.isoformat(): None}
 
 
 @pytest.mark.asyncio
-async def test_the_history_survives_a_restart(make_coordinator, make_entry) -> None:
+async def test_the_history_survives_a_restart(make_rw, make_entry) -> None:
     entry = make_entry(ON)
-    before = make_coordinator(RadolanRW, entry=entry)
+    before = make_rw(entry=entry)
     with patch.object(RadolanRW, "_fetch_and_parse", new=_rw_file()):
         await _adopt(before, T, mm=0.7)
     await before.history.async_save()  # what unloading the entry does
 
-    after = make_coordinator(RadolanRW, entry=entry)
+    after = make_rw(entry=entry)
     fetch = _rw_file()
     with patch.object(RadolanRW, "_fetch_and_parse", new=fetch):
         await _adopt(after, T + HOUR)
@@ -225,11 +238,11 @@ async def test_the_history_survives_a_restart(make_coordinator, make_entry) -> N
 
 
 @pytest.mark.asyncio
-async def test_an_unreadable_store_is_discarded(make_coordinator, make_entry, hass_storage, caplog) -> None:
+async def test_an_unreadable_store_is_discarded(make_rw, make_entry, hass_storage, caplog) -> None:
     entry = make_entry({**ON, "hourly_history_fetch": False})
     key = _store_key(entry.entry_id)
     hass_storage[key] = {"version": 1, "minor_version": 1, "key": key, "data": {"hours": [1]}}
-    rw = make_coordinator(RadolanRW, entry=entry)
+    rw = make_rw(entry=entry)
     await _adopt(rw, T)
 
     assert rw.history.state.hours == {T: 0.5}
@@ -237,8 +250,8 @@ async def test_an_unreadable_store_is_discarded(make_coordinator, make_entry, ha
 
 
 @pytest.mark.asyncio
-async def test_the_view_lists_the_held_and_the_missing(make_coordinator) -> None:
-    rw = make_coordinator(RadolanRW, {**ON, "hourly_history_hours": 3, "hourly_history_fetch": False})
+async def test_the_view_lists_the_held_and_the_missing(make_rw) -> None:
+    rw = make_rw({**ON, "hourly_history_hours": 3, "hourly_history_fetch": False})
     await _adopt(rw, T - HOUR, mm=0.3)
 
     # DWD is late with T: it shows as missing, the newest held stays the state.
@@ -297,8 +310,8 @@ async def test_the_entry_stores_share_one_deadline(make_entry, hass: HomeAssista
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-    coordinators = entry.runtime_data.coordinators
-    assert coordinators["rw"].history.save_deadline is coordinators["rv"].rain_tracker.save_deadline
+    data = entry.runtime_data
+    assert data.hourly_history.save_deadline is data.rain_tracker.save_deadline
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -315,11 +328,10 @@ async def test_rain_events_fill_back_to_rw_only_when_fetching(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-    coordinators = entry.runtime_data.coordinators
-    tracker = coordinators["rv"].rain_tracker
+    tracker = entry.runtime_data.rain_tracker
     assert (tracker._newest_rw_hour is not None) is attached
     if attached:
-        assert tracker._newest_rw_hour() == coordinators["rw"].history.newest_held() == T
+        assert tracker._newest_rw_hour() == entry.runtime_data.hourly_history.newest_held() == T
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()

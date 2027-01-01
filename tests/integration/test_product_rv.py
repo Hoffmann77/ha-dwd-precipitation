@@ -367,7 +367,7 @@ async def test_rv_real_analysis_through_the_fill_path(make_coordinator, kind) ->
     server = RangeServer(archive)
 
     with patch.object(products, "async_get", side_effect=server.async_get):
-        value = await coord._async_fetch_analysis(release)
+        value = await coord.async_fetch_analysis(release)
 
     if cell["value"] is None:
         assert value is None

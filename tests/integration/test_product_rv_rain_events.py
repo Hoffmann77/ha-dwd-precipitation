@@ -6,18 +6,23 @@ import asyncio
 import logging
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 from custom_components.dwd_precipitation import products, rain_events_tracker
+from custom_components.dwd_precipitation.const import KEY_RAIN_EVENTS
 from custom_components.dwd_precipitation.coordinator import CoordinatorData
 from custom_components.dwd_precipitation.products import RadvorRV
 from custom_components.dwd_precipitation.rain_events_tracker import (
     RAIN_EVENTS_STORE_VERSION,
+    RainEventsTracker,
     rain_events_store_key,
 )
+
+from custom_components.dwd_precipitation.save_deadline import SaveDeadline
 
 from tests.factories.radvor import RangeServer, make_radvor_tar
 from tests.integration.product_helpers import rv_what
@@ -68,17 +73,37 @@ DAY_RV = datetime(2026, 10, 12, tzinfo=timezone.utc)
 async def rv_tracked(make_coordinator):
     """Return a factory: an RV coordinator with the rain-events option on.
 
-    Its constructor builds the tracker, which keeps its state in the entry's
-    real Store (hass_storage). Every view it publishes lands in
-    ``coord.published``. Teardown saves each tracker, as unloading the entry
-    does, which also ends the delayed save the Store has pending.
+    Its tracker, ``coord.tracker``, is wired as at setup, except that types are
+    fetched with ``fetch_type`` and older steps back to ``newest_rw_hour``
+    (neither by default). It keeps its state in the entry's real Store
+    (hass_storage). Every view it publishes lands in ``coord.published``.
+    Teardown saves each tracker, as unloading the entry does, which also ends
+    the delayed save the Store has pending.
     """
     built = []
 
-    def _make(options=None, *, entry=None):
+    def _make(
+        options=None,
+        *,
+        entry=None,
+        fetch_type=None,
+        newest_rw_hour=None,
+        save_deadline=None,
+    ):
         coord = make_coordinator(
             RadvorRV, {"rain_events": True, **(options or {})}, entry=entry
         )
+        coord.tracker = RainEventsTracker(
+            coord.hass,
+            coord.config_entry,
+            coord.options.rain_event_threshold,
+            fetch_analysis=coord.async_fetch_analysis,
+            fetch_type=fetch_type,
+            newest_rw_hour=newest_rw_hour,
+            publish=partial(coord.async_amend, KEY_RAIN_EVENTS),
+            save_deadline=save_deadline or SaveDeadline(),
+        )
+        coord.async_add_release_listener(coord.tracker.async_on_rv_release)
         coord.published = []
         coord.async_add_listener(
             lambda: coord.published.append(coord.data.data["rain_events"])
@@ -88,7 +113,7 @@ async def rv_tracked(make_coordinator):
 
     yield _make
     for coord in built:
-        await coord._rain_tracker.async_save()
+        await coord.tracker.async_save()
 
 
 def _stored(hass_storage, entry, data, version=RAIN_EVENTS_STORE_VERSION) -> None:
@@ -119,9 +144,9 @@ async def _rv_refresh(coord, world, hhmm):
 async def _rv_release(coord, world, hhmm):
     """One release, including the background fill it may start."""
     _, metadata = await _rv_refresh(coord, world, hhmm)
-    if coord._rain_tracker.fill_task is not None:
+    if coord.tracker.fill_task is not None:
         with _serving(world):
-            await coord._rain_tracker.fill_task
+            await coord.tracker.fill_task
     return coord.data.data, metadata
 
 
@@ -159,9 +184,8 @@ async def test_rv_first_release_fills_the_hour_by_range_reads(rv_tracked) -> Non
 @pytest.mark.asyncio
 async def test_rv_fills_measured_back_to_the_newest_rw_hour(rv_tracked, rw_end, late) -> None:
     world = _RVWorld(_rain_between("12:20", "14:10"))
-    coord = rv_tracked()
     held = None if rw_end is None else DAY_RV.replace(hour=int(rw_end[:2]), minute=int(rw_end[3:]))
-    coord._rain_tracker.attach_rw_hours(lambda: held)
+    coord = rv_tracked(newest_rw_hour=lambda: held)
 
     data, _ = await _rv_release(coord, world, "14:00")
 
@@ -238,7 +262,7 @@ async def test_rv_fill_budget_running_out_is_not_a_failure(rv_tracked, caplog) -
     steps = data["rain_events"]["steps"][:11]
     assert 0 < steps.count(None) < 11  # filled some, newest first, then stopped
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-    assert not coord._rain_tracker.fill_latch.failing
+    assert not coord.tracker.fill_latch.failing
 
 
 @pytest.mark.asyncio
@@ -254,10 +278,10 @@ async def test_rv_fill_runs_after_the_refresh(rv_tracked) -> None:
     assert world.requests[0][1] is None  # the release itself came first
     # HA starts the background task eagerly, so its first range read may
     # already be out; but the refresh returned without waiting for it.
-    assert not coord._rain_tracker.fill_task.done()
+    assert not coord.tracker.fill_task.done()
 
     with _serving(world):
-        await coord._rain_tracker.fill_task
+        await coord.tracker.fill_task
     assert coord.published == [coord.data.data["rain_events"]]
     assert coord.published[0]["history_complete"] is True
 
@@ -268,14 +292,14 @@ async def test_rv_missed_release_keeps_the_previous_view_until_filled(rv_tracked
     coord = rv_tracked()
     await _rv_release(coord, world, "14:00")
     shown, _ = await _rv_release(coord, world, "14:05")
-    assert coord._rain_tracker.fill_task.done()  # 14:05 needed no fill
+    assert coord.tracker.fill_task.done()  # 14:05 needed no fill
 
     # 14:10 never arrived; 14:15 has a step to fill.
     data, _ = await _rv_refresh(coord, world, "14:15")
     assert data["rain_events"] is shown["rain_events"]
 
     with _serving(world):
-        await coord._rain_tracker.fill_task
+        await coord.tracker.fill_task
     assert coord.data.data["rain_events"]["base"] == "2026-10-12T14:15:00+00:00"
     assert coord.data.data["rain_events"]["history_complete"] is True
 
@@ -286,16 +310,16 @@ async def test_rv_releases_queue_behind_a_running_fill(rv_tracked) -> None:
     world = _RVWorld(_rain_between("13:30", "15:00"))
     coord = rv_tracked()
     await _rv_refresh(coord, world, "14:00")
-    first = coord._rain_tracker.fill_task
+    first = coord.tracker.fill_task
     await _rv_refresh(coord, world, "14:05")
-    assert coord._rain_tracker.fill_task is not first
+    assert coord.tracker.fill_task is not first
 
     with _serving(world):
-        await coord._rain_tracker.fill_task
+        await coord.tracker.fill_task
     assert first.done()
     # Only the newest release published; the tracker saw both, in order.
     assert [v["base"] for v in coord.published] == ["2026-10-12T14:05:00+00:00"]
-    assert coord._rain_tracker.state.base == DAY_RV.replace(hour=14, minute=5)
+    assert coord.tracker.state.base == DAY_RV.replace(hour=14, minute=5)
     assert coord.published[0]["events"][0]["id"] == "20261012t1400-0"
 
 
@@ -305,7 +329,7 @@ async def test_rv_state_survives_a_restart_through_the_store(rv_tracked, make_en
     entry = make_entry({"rain_events": True})
     before = rv_tracked(entry=entry)
     first, _ = await _rv_release(before, world, "14:00")
-    await before._rain_tracker.async_save()  # what unloading the entry does
+    await before.tracker.async_save()  # what unloading the entry does
 
     restarted = rv_tracked(entry=entry)
     world.requests.clear()
@@ -322,7 +346,7 @@ async def test_rv_saves_promptly_only_while_something_is_at_stake(rv_tracked) ->
     from custom_components.dwd_precipitation.save_deadline import IDLE_SAVE_DELAY
 
     coord = rv_tracked()
-    store = coord._rain_tracker.store
+    store = coord.tracker.store
     with patch.object(store, "async_delay_save", wraps=store.async_delay_save) as save:
         await _rv_release(coord, _RVWorld(lambda _t: 0.0), "14:00")
         idle = save.call_args.args[1]
@@ -338,11 +362,8 @@ async def test_rv_saves_promptly_only_while_something_is_at_stake(rv_tracked) ->
 
 @pytest.mark.asyncio
 async def test_rv_idle_saves_use_the_entry_deadline(rv_tracked) -> None:
-    from custom_components.dwd_precipitation.save_deadline import SaveDeadline
-
-    coord = rv_tracked()
     shared = SaveDeadline()
-    coord._rain_tracker.save_deadline = shared
+    coord = rv_tracked(save_deadline=shared)
     with patch.object(shared, "delay_save", wraps=shared.delay_save) as delay_save:
         await _rv_release(coord, _RVWorld(lambda _t: 0.0), "14:00")
     delay_save.assert_called_once()
@@ -405,8 +426,8 @@ async def test_rv_fetching_a_past_release_leaves_the_tracker_alone(rv_tracked) -
 
     assert cdata.data["max_060"] == pytest.approx(12.0)
     assert "rain_events" not in cdata.data
-    assert coord._rain_tracker.state is None
-    assert coord._rain_tracker.fill_task is None
+    assert coord.tracker.state is None
+    assert coord.tracker.fill_task is None
 
 
 @pytest.mark.asyncio
@@ -442,8 +463,7 @@ class _Types:
 async def test_rv_fill_also_fetches_the_type_of_each_wet_step(rv_tracked) -> None:
     world = _RVWorld(_rain_between("13:30", "14:10"))
     types = _Types("snow")
-    coord = rv_tracked()
-    coord._rain_tracker.attach_types(types.fetch)
+    coord = rv_tracked(fetch_type=types.fetch)
 
     data, _ = await _rv_release(coord, world, "14:00")
 
@@ -461,7 +481,7 @@ async def test_rv_fill_also_fetches_the_type_of_each_wet_step(rv_tracked) -> Non
     # Once HymecNG hands over its releases, nothing is left to fetch.
     types.requests.clear()
     for minute in (5, 10):
-        await coord._rain_tracker.async_record_type(DAY_RV.replace(hour=14, minute=minute), "snow")
+        await coord.tracker.async_record_type(DAY_RV.replace(hour=14, minute=minute), "snow")
     await _rv_release(coord, world, "14:10")
     assert types.requests == []
 
@@ -470,9 +490,8 @@ async def test_rv_fill_also_fetches_the_type_of_each_wet_step(rv_tracked) -> Non
 async def test_rv_type_recorded_by_hymecng_needs_no_fetch(rv_tracked) -> None:
     world = _RVWorld(_rain_between("13:30", "14:10"))
     types = _Types()
-    coord = rv_tracked()
-    tracker = coord._rain_tracker
-    tracker.attach_types(types.fetch)
+    coord = rv_tracked(fetch_type=types.fetch)
+    tracker = coord.tracker
     await _rv_release(coord, world, "14:00")
     types.requests.clear()
 
@@ -489,8 +508,7 @@ async def test_rv_type_recorded_by_hymecng_needs_no_fetch(rv_tracked) -> None:
 async def test_rv_failed_type_fill_warns_once_and_keeps_the_amounts(rv_tracked, caplog) -> None:
     world = _RVWorld(_rain_between("13:30", "14:10"))
     types = _Types(missing={DAY_RV.replace(hour=13, minute=50)})
-    coord = rv_tracked()
-    coord._rain_tracker.attach_types(types.fetch)
+    coord = rv_tracked(fetch_type=types.fetch)
 
     data, _ = await _rv_release(coord, world, "14:00")
     await _rv_release(coord, world, "14:05")
@@ -501,7 +519,7 @@ async def test_rv_failed_type_fill_warns_once_and_keeps_the_amounts(rv_tracked, 
     warnings = [r for r in caplog.records if "DWD HymecNG release" in r.message]
     assert len(warnings) == 1
     assert "precipitation type stays unknown" in warnings[0].message
-    assert not coord._rain_tracker.fill_latch.failing
+    assert not coord.tracker.fill_latch.failing
 
 
 @pytest.mark.asyncio
@@ -513,7 +531,7 @@ async def test_rv_without_hymecng_fetches_no_types(rv_tracked) -> None:
     second, _ = await _rv_release(coord, world, "14:05")
 
     assert second["rain_events"]["events"][0]["type"] is None
-    assert coord._rain_tracker.fill_task.done()
+    assert coord.tracker.fill_task.done()
 
 
 @pytest.mark.asyncio
@@ -525,10 +543,10 @@ async def test_rv_type_before_the_first_release_loads_the_store_once(
     entry = make_entry({"rain_events": True})
     before = rv_tracked(entry=entry)
     first, _ = await _rv_release(before, world, "14:00")
-    await before._rain_tracker.async_save()
+    await before.tracker.async_save()
 
     restarted = rv_tracked(entry=entry)
-    tracker = restarted._rain_tracker
+    tracker = restarted.tracker
     at = DAY_RV.replace(hour=14, minute=5)
     await asyncio.gather(
         tracker.async_record_type(at, "hail"),
@@ -538,3 +556,27 @@ async def test_rv_type_before_the_first_release_loads_the_store_once(
     assert tracker.state.types == {at: "hail"}
     view = restarted.data.data["rain_events"]
     assert view["events"][0]["id"] == first["rain_events"]["events"][0]["id"]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_release_listener_does_not_cost_the_product_its_update(
+    make_coordinator, caplog
+) -> None:
+    coord = make_coordinator(RadvorRV)
+    seen = []
+
+    async def broken(*_args):
+        raise RuntimeError("bug")
+
+    async def after(release, data, _metadata):
+        seen.append(release)
+        data["extra"] = 1
+
+    coord.async_add_release_listener(broken)
+    coord.async_add_release_listener(after)
+    data = {"amount_000": 0.0}
+    await coord._async_on_new_release(DAY_RV, data, {})
+
+    assert seen == [DAY_RV]
+    assert data["extra"] == 1
+    assert "a release listener failed" in caplog.text

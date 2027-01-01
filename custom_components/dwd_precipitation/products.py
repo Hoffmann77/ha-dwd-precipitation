@@ -22,7 +22,7 @@ from .coordinator import (
 from .hourly_history import HourlyHistory
 from .radar.isotime import iso
 from .radar.urls import radvor_prefix
-from .options import DwdOptions, tracks_rain_events
+from .options import DwdOptions
 from .utils import DownloadCache, FailureLatch, async_get
 from .radar.tar_range import fetch_tar_members, member_names, members_from_archive
 from .radar import read_odim_classification_at, read_odim_composite_at
@@ -40,8 +40,6 @@ from .radar.nowcast import (
     peak_rolling_hour,
     rolling_hour_sums,
 )
-from .radar.rain_events import RainEventsView
-from .rain_events_tracker import RainEventsTracker
 from .const import (
     KEY_AMOUNT,
     KEY_LAST_60,
@@ -665,54 +663,32 @@ class RadvorRV(RadvorProduct):
     # across one whole missed release before dropping the entities.
     OVERDUE_GRACE = DEFAULT_OVERDUE_GRACE
 
-    # The entry's rain-events tracker; None when the option is off (or a test
-    # builds the coordinator without one).
-    _rain_tracker: RainEventsTracker | None = None
-
     def __init__(self, hass, entry, async_client, lat, lon) -> None:
-        """Set up the coordinator and, if the entry tracks them, rain events.
+        """Set up the coordinator with an empty buffer of recent analyses.
 
-        Also starts the buffer of recent analyses that the full rolling-hour
-        series needs (empty after every start or reload). The rain-events
-        tracker is built only when the entry uses it: the rain_events option
-        or a rain warning (tracks_rain_events).
+        The full rolling-hour series needs the past hour's; the buffer is empty
+        after every start or reload.
 
         """
         super().__init__(hass, entry, async_client, lat, lon)
         # The analysis (mm, None for no data) of each release adopted in the
         # past hour, by release time; kept for the full rolling-hour series.
         self._analyses: dict[datetime, float | None] = {}
-        if tracks_rain_events(entry, self.options):
-            self._rain_tracker = RainEventsTracker(
-                hass,
-                entry,
-                self.options.rain_event_threshold,
-                self._async_fetch_analysis,
-                self._publish_rain_view,
-            )
-
-    @property
-    def rain_tracker(self) -> RainEventsTracker | None:
-        """Return the entry's rain-events tracker; None if it tracks none."""
-        return self._rain_tracker
 
     async def _async_on_new_release(
         self, release: datetime, data: dict, metadata: dict
     ) -> None:
-        """Keep the analysis for the full series; feed the rain-events tracker.
+        """Keep the analysis for the full series, then tell the listeners.
 
-        Called once per adopted release, before the data is published. With
-        full_rolling_series on, the release's analysis is kept and analyses
-        older than an hour are dropped. With rain events on, the tracker's view
-        is added to the payload for the Rain events sensor.
+        With full_rolling_series on, the release's analysis is kept and
+        analyses older than an hour are dropped.
 
         """
         if self.options.full_rolling_series:
             self._analyses[release] = data["amount_000"]
             oldest = release - PAST_STEPS * _STEP
             self._analyses = {t: v for t, v in self._analyses.items() if t >= oldest}
-        if self._rain_tracker is not None:
-            data["rain_events"] = await self._rain_tracker.async_track(release, metadata)
+        await super()._async_on_new_release(release, data, metadata)
 
     def _past_hour(self, release: datetime) -> list[float | None] | None:
         """Return the analyses of the PAST_STEPS releases before ``release``.
@@ -742,19 +718,7 @@ class RadvorRV(RadvorProduct):
             self._parse, response.content, ts, past
         )
 
-    def _publish_rain_view(self, view: RainEventsView) -> None:
-        """Publish a rain-events view the tracker finished later.
-
-        When a background fill completes after the RV update, its view replaces
-        the one shown and the entities are told to update. Nothing happens
-        before RV has data.
-
-        """
-        if self.data is not None:
-            self.data.data["rain_events"] = view
-            self.async_update_listeners()
-
-    async def _async_fetch_analysis(self, step_end: datetime) -> float | None:
+    async def async_fetch_analysis(self, step_end: datetime) -> float | None:
         """Return the analysis (lead 0) of release ``step_end``; None for nodata.
 
         For the rain-events tracker to fill measured steps it missed (during a
@@ -827,8 +791,8 @@ class HymecNG(WholeFileProduct):
     rather than an amount.
 
     data[``precipitation_type``] is the class label (None outside coverage).
-    When the entry tracks rain events, every adopted release's label also goes
-    to its rain-events tracker, as the type of the measured step ending then.
+    When the entry tracks rain events, the tracker listens to every adopted
+    release and takes its label as the type of the measured step ending then.
 
     """
 
@@ -851,36 +815,7 @@ class HymecNG(WholeFileProduct):
     # is still informative.
     OVERDUE_GRACE = DEFAULT_OVERDUE_GRACE
 
-    # The entry's rain-events tracker (RV's), set by attach_rain_tracker; None
-    # when the entry tracks no rain events (no option, no rain warning).
-    _rain_tracker: RainEventsTracker | None = None
-
-    def attach_rain_tracker(self, tracker: RainEventsTracker) -> None:
-        """Feed ``tracker`` the type of every release, and lend it a fetch.
-
-        Called at setup, before the first refresh, when the entry tracks rain
-        events. The tracker can then fill the type of a wet step this
-        coordinator missed.
-
-        """
-        self._rain_tracker = tracker
-        tracker.attach_types(self._async_fetch_type)
-
-    async def _async_on_new_release(
-        self, release: datetime, data: dict, metadata: dict
-    ) -> None:
-        """Hand the release's type to the rain-events tracker, if there is one.
-
-        The type is that of the moment ``release``, so it belongs to the
-        measured step ending then. The tracker never raises.
-
-        """
-        if self._rain_tracker is not None:
-            await self._rain_tracker.async_record_type(
-                release, data[KEY_PRECIPITATION_TYPE]
-            )
-
-    async def _async_fetch_type(self, release: datetime) -> str | None:
+    async def async_fetch_type(self, release: datetime) -> str | None:
         """Return the type label of a past ``release`` (None without one).
 
         For the rain-events tracker to fill a step's type it missed. Raises if
@@ -989,35 +924,9 @@ class RadolanRW(RadolanProduct):
     # old, so give the missing file only the default few minutes.
     OVERDUE_GRACE = DEFAULT_OVERDUE_GRACE
 
-    # The entry's hourly history; None when the option is off, and always on
-    # the 10-minute runs (RadolanRW10), whose hours overlap.
+    # The entry's hourly history, set at setup; None when the option is off, and
+    # always on the 10-minute runs (RadolanRW10), whose hours overlap.
     history: HourlyHistory | None = None
-
-    def __init__(self, hass, entry, async_client, lat, lon) -> None:
-        """Set up the coordinator and, with the hourly_history option, its history.
-
-        The history keeps every clock hour this coordinator reads. Only the
-        hourly product has one: RadolanRW10 inherits this, but its sliding
-        hours are not clock hours.
-
-        """
-        super().__init__(hass, entry, async_client, lat, lon)
-        options = self.options
-        if self.PRODUCT_KEY == RadolanRW.PRODUCT_KEY and options.hourly_history:
-            self.history = HourlyHistory(
-                hass,
-                entry,
-                self,
-                options.hourly_history_hours,
-                self._async_fetch_hour if options.hourly_history_fetch else None,
-            )
-
-    async def _async_on_new_release(
-        self, release: datetime, data: dict, metadata: dict
-    ) -> None:
-        """Keep the adopted hour in the history, which then fills its gaps."""
-        if self.history is not None:
-            await self.history.async_on_release(release, data.get(KEY_AMOUNT))
 
     async def async_fetch_release(self, release: datetime) -> CoordinatorData:
         """Return a past RW hour: from the history if held, else downloaded.
@@ -1047,8 +956,8 @@ class RadolanRW(RadolanProduct):
         await self.history.async_record(release, fetched.data.get(KEY_AMOUNT))
         return fetched
 
-    async def _async_fetch_hour(self, release: datetime) -> float | None:
-        """Download one past hour's amount for the history's own fill."""
+    async def async_download_hour(self, release: datetime) -> float | None:
+        """Download one past hour's amount, past the history: for its own fill."""
         fetched = await super().async_fetch_release(release)
         return fetched.data.get(KEY_AMOUNT)
 

@@ -51,7 +51,10 @@ own schedule.
 `_fetch_and_parse` has no side effects, so any past release can be fetched
 without moving the coordinator; the totals' backfill and the dry streak's gap
 check rely on it. Whatever adopting a release should also do goes into
-`_async_on_new_release`, which never raises.
+`_async_on_new_release`, which never raises. What follows a product across
+releases (the rain-events tracker, the hourly history) registers as a release
+listener at setup; the product does not know it, and what a listener adds to
+the data is published together with the release.
 
 ## Release timing
 

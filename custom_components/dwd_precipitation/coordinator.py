@@ -7,7 +7,7 @@ import hashlib
 import logging
 import random
 from abc import ABC, abstractmethod
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
@@ -260,6 +260,12 @@ class CoordinatorData:
 type Payload = tuple[dict[str, Any], dict[str, ProductMetadata | None]]
 
 
+# Told of each adopted release before it is published: (release, data, metadata).
+type ReleaseListener = Callable[
+    [datetime, dict[str, Any], dict[str, ProductMetadata | None]], Awaitable[None]
+]
+
+
 class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
     """Abstract per-product data update coordinator.
 
@@ -352,6 +358,7 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
         self._fast_poll_failures = 0
         self._stale_unsub = None
         self._fetch_jitter = fetch_jitter_for(entry.entry_id, self.PRODUCT_KEY)
+        self._release_listeners: list[ReleaseListener] = []
         # Whether the last adopted release had data for the location (None
         # before the first), and the radars of the last one that had.
         self._has_data: bool | None = None
@@ -636,11 +643,41 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
 
         Called once per release, after a successful fetch and before the data
         is published; may add to ``data``. Must not raise: a failure here must
-        not cost the product its update. Nothing by default; RV keeps its
-        analysis for the rolling-hour series and feeds the rain-events tracker
-        here.
+        not cost the product its update. Tells the release listeners, in the
+        order they were added; an override (RV keeps its analysis for the
+        rolling-hour series) calls this too.
 
         """
+        for listener in self._release_listeners:
+            try:
+                await listener(release, data, metadata)
+            except Exception:  # noqa: BLE001 - the product keeps its update
+                _LOGGER.exception("%s: a release listener failed", self.name)
+
+    @callback
+    def async_add_release_listener(self, listener: ReleaseListener) -> None:
+        """Hand every release this coordinator adopts to ``listener``.
+
+        Called at setup, before the first refresh, by what follows a product
+        across releases (the rain-events tracker, the hourly history). It is
+        awaited before the release is published and may add to its data, so
+        the entities see both at once.
+
+        """
+        self._release_listeners.append(listener)
+
+    @callback
+    def async_amend(self, key: str, value: Any) -> None:
+        """Replace one value of the release shown, and tell the entities.
+
+        For a listener whose result is ready only after the release was
+        published (a background fill). Nothing happens before the first
+        release.
+
+        """
+        if self.data is not None:
+            self.data.data[key] = value
+            self.async_update_listeners()
 
     async def async_fetch_release(self, release: datetime) -> CoordinatorData:
         """Fetch and decode any ``release`` without adopting it.

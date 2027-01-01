@@ -33,6 +33,7 @@ from .const import (
     KEY_NEXT_60_120,
     KEY_NEXT_120,
     KEY_PRECIPITATION_TYPE,
+    KEY_RAIN_EVENTS,
     RW_KEPT,
     RW_SLIDING_KEY,
     START_END_MODE_DURATION,
@@ -406,10 +407,8 @@ async def async_setup_entry(
             registry.async_remove(entity_id)
 
     # The hourly history is opt-in too, and goes with its option likewise.
-    rw = coordinators.get("rw")
-    history = getattr(rw, "history", None)
-    if rw is not None and isinstance(history, HourlyHistory):
-        entities.append(HourlyHistorySensor(rw, history))
+    if (history := entry.runtime_data.hourly_history) is not None:
+        entities.append(HourlyHistorySensor(coordinators["rw"], history))
     else:
         registry = er.async_get(hass)
         if entity_id := registry.async_get_entity_id(
@@ -536,7 +535,7 @@ class RainEventsSensor(DwdCoordinatorEntity, SensorEntity):
         if self.coordinator.data is None or self.coordinator.data.data is None:
             return None
 
-        return self.coordinator.data.data.get("rain_events")
+        return self.coordinator.data.data.get(KEY_RAIN_EVENTS)
 
     @property
     def native_value(self) -> str | None:
