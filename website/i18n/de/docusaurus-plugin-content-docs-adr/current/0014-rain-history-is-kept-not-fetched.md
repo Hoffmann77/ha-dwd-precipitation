@@ -1,6 +1,6 @@
 # 0014 — Der Regenverlauf wird aus Gelesenem behalten und nur aus dem aufgefüllt, was der DWD noch bereithält
 
-Status: angenommen (2026.12.0)
+Status: angenommen (2027.1.0)
 
 ## Kontext {#context}
 
