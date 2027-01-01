@@ -64,6 +64,15 @@ Erscheint diese Warnung direkt nach der Einrichtung und kommen nie Daten an,
 liegt der Standort außerhalb des Gebiets, das dieses Produkt abdeckt; siehe
 [Gitterzellen-Suche](grid-lookup.md#which-locations-are-covered).
 
+## Nach einem Neustart {#after-a-restart}
+
+Jedes Produkt wird beim Start von Home Assistant einmal heruntergeladen. Die
+Integration wartet darauf bis zu 8 Sekunden, sodass bei einer normalen
+Verbindung alle Sensoren mit einem Wert starten. Ein Download, der länger
+dauert, läuft im Hintergrund weiter und hält so den Start von Home Assistant
+nicht auf; seine Sensoren sind `unavailable` („Nicht verfügbar“), bis er fertig
+ist. Meist ist das die Vorhersage aus RV, die größte Datei (bis etwa 18 MB).
+
 ## Jedes Produkt für sich {#one-product-at-a-time}
 
 Jedes DWD-Produkt wird nach seinem eigenen Zeitplan abgerufen, und seine

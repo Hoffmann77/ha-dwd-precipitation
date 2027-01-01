@@ -34,12 +34,17 @@ TO_REDACT = {CONF_COORDS, CONF_LATITUDE, CONF_LONGITUDE, CONF_NAME, "title"}
 def _product(coordinator: BaseProductUpdateCoordinator, now: datetime) -> dict[str, Any]:
     """Return one product's state: its releases, deadline, retries and last error."""
     error = coordinator.last_exception
+    schedule = coordinator.schedule
     return {
         "label": coordinator.PRODUCT_LABEL,
         "release": iso(coordinator.curr_release),
-        "release_due": iso(coordinator._get_latest_release(now)),
-        "release_delay_s": int(coordinator.release_delay.total_seconds()),
-        "stale_deadline": iso(coordinator._stale_deadline()),
+        "release_due": iso(schedule.latest_due(now)),
+        "release_delay_s": int(schedule.delay.total_seconds()),
+        "stale_deadline": (
+            iso(schedule.stale_at(coordinator.curr_release))
+            if coordinator.curr_release is not None
+            else None
+        ),
         "data_is_reportable": coordinator.data_is_reportable,
         "last_update_success": coordinator.last_update_success,
         "consecutive_failures": coordinator._fast_poll_failures,
@@ -58,10 +63,10 @@ async def async_get_config_entry_diagnostics(
     runtime = entry.runtime_data
     now = dt_util.utcnow()
     rw = runtime.coordinators.get("rw")
-    history = getattr(rw, "history", None)
+    history = runtime.hourly_history
     history_info: dict[str, Any] | None = None
     if history is not None and rw is not None:
-        view = history.view(rw.grid.at_or_before(now - rw.release_delay))
+        view = history.view(rw.schedule.latest_due(now))
         history_info = {
             "hours_kept": view["hours_kept"],
             "hours_held": len(view["hours"]),

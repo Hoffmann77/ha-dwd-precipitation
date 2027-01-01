@@ -235,7 +235,7 @@ async def test_rain_events_follow_the_neighbourhood_when_it_is_on(
         with _patched_products():
             assert await hass.config_entries.async_setup(entry.entry_id)
             await hass.async_block_till_done()
-        assert entry.runtime_data.coordinators["rv"]._rain_tracker._value_key == key
+        assert entry.runtime_data.rain_tracker._value_key == key
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -400,11 +400,11 @@ async def test_local_time_product_is_scheduled_in_local_time(
     # which carries this entry's fetch jitter, so read it off the coordinator
     # rather than restating a second here.
     assert local_track.call_count == 1
-    assert local_track.call_args.kwargs == coordinators["sf_2350"].track_time_change_args[0]
+    assert local_track.call_args.kwargs == coordinators["sf_2350"].schedule.fetch_times()[0]
 
     # Everything else stays on UTC.
     assert utc_track.call_count == sum(
-        len(c.track_time_change_args)
+        len(c.schedule.fetch_times())
         for c in coordinators.values()
         if not c.USE_LOCAL_TIME
     )
@@ -595,8 +595,8 @@ async def test_unloading_writes_the_rain_events_state(
     with _patched_products():
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-    tracker = entry.runtime_data.coordinators["rv"]._rain_tracker
-    tracker.state = RainEventsState(base=datetime(2025, 6, 1, 12, 0, tzinfo=timezone.utc))
+    tracker = entry.runtime_data.rain_tracker
+    tracker.stored.state = RainEventsState(base=datetime(2025, 6, 1, 12, 0, tzinfo=timezone.utc))
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -622,8 +622,8 @@ async def test_rain_events_sensor_with_the_option(make_entry, hass: HomeAssistan
     """With the option on, the view is its own sensor's attributes."""
     entry = make_entry({"rain_events": True})
 
-    tracker = AsyncMock(return_value=RAIN_VIEW)
-    with _patched_products(), patch.object(RainEventsTracker, "async_track", new=tracker):
+    track = AsyncMock(return_value=RAIN_VIEW)
+    with _patched_products(), patch.object(RainEventsTracker, "async_track", new=track):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
@@ -633,11 +633,9 @@ async def test_rain_events_sensor_with_the_option(make_entry, hass: HomeAssistan
     assert state.attributes["schema"] == 1
     assert state.attributes["events"] == RAIN_VIEW["events"]
     assert state.attributes["options"] == ["none", "upcoming", "ongoing"]
-    coordinators = entry.runtime_data.coordinators
-    assert coordinators["rv"]._rain_tracker is not None
-    # HymecNG gives every measured step its type.
-    assert coordinators["hymecng"]._rain_tracker is coordinators["rv"]._rain_tracker
-    assert coordinators["rv"]._rain_tracker._fetch_type is not None
+    # HymecNG gives every measured step its type: what it adopted is recorded.
+    tracker = entry.runtime_data.rain_tracker
+    assert tracker is not None and "snow" in tracker.state.types.values()
 
     flag = _state_for(hass, entry, "radvor_rv_precipitation_expected_120", "binary_sensor")
     assert "rain_events" not in flag.attributes
@@ -661,8 +659,7 @@ async def test_rain_events_off_runs_no_tracker_and_leaves_nothing(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-    assert entry.runtime_data.coordinators["rv"]._rain_tracker is None
-    assert entry.runtime_data.coordinators["hymecng"]._rain_tracker is None
+    assert entry.runtime_data.rain_tracker is None
     assert er.async_get(hass).async_get_entity_id("sensor", DOMAIN, unique_id) is None
     assert key not in hass_storage
 
@@ -722,7 +719,7 @@ async def test_restored_dry_streak_is_corrected_for_rain_during_downtime(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-    anchor = _dry_streak_sensor(hass)._dry_since
+    anchor = _dry_streak_sensor(hass).extra_restore_state_data.dry_since
     assert anchor == (now if moved else restored)
 
 
@@ -769,10 +766,8 @@ async def test_restart_checks_the_rw_hours_the_dry_streak_did_not_watch(
     assert [c.args[0] for c in fetched] == [
         datetime(2025, 6, 1, h, 0, tzinfo=timezone.utc) for h in (12, 11, 10, 9)
     ]
-    sensor = _dry_streak_sensor(hass)
-    assert sensor._dry_since == restored.dry_since
-    assert sensor._watched_until == TS
-    assert sensor._gap_hours == []
+    stored = _dry_streak_sensor(hass).extra_restore_state_data
+    assert stored == DryStreakExtraData(restored.dry_since, watched_until=TS)
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()

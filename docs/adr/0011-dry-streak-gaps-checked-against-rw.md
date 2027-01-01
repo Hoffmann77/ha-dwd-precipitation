@@ -1,6 +1,7 @@
 # 0011 — Gaps in the dry-streak source are checked against RW's hours
 
-Status: accepted (2026.11.0)
+Status: accepted (2026.11.0); what ends a round superseded by
+[0015](0015-a-missing-file-does-not-hold-up-a-backlog.md)
 
 ## Context
 

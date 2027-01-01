@@ -37,7 +37,7 @@ async def test_every_product_reports_its_release_and_health(
         assert product["last_update_success"] is True, key
         assert product["consecutive_failures"] == 0, key
         assert product["last_error"] is None, key
-        assert product["release_delay_s"] == int(coordinator.release_delay.total_seconds())
+        assert product["release_delay_s"] == int(coordinator.schedule.delay.total_seconds())
     assert diag["options"]["precipitation_threshold"] == 0.0
     assert diag["hourly_history"] is None
     assert diag["rain_warnings"] == []

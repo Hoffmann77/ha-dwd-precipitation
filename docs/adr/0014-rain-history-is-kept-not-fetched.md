@@ -1,6 +1,6 @@
 # 0014 — Rain history is kept from what is read, and filled only from what DWD still serves
 
-Status: accepted (2026.12.0)
+Status: accepted (2027.1.0)
 
 ## Context
 

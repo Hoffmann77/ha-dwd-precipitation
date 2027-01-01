@@ -8,7 +8,22 @@ Every release is described in the
 This page covers the changes that need your attention, or that you might
 otherwise notice as a surprise.
 
-## 2026.12.0
+## 2027.1.0
+
+### Home Assistant no longer waits for a slow download
+
+On a slow connection to the DWD server, downloading the first files could
+hold up the start of Home Assistant by minutes. The integration now waits at
+most 8 seconds for them. What takes longer, usually the RV forecast, is
+downloaded in the background, and its sensors are `unavailable` until it is
+there. With a normal connection nothing changes. See
+[Availability and staleness](../how-it-works/availability.md#after-a-restart).
+
+### Missed hours: one missing file no longer blocks the others
+
+`Timespan without precipitation` catches up on hours it missed. If DWD had
+never published one of them, the hours before it were not checked, so rain in
+them did not reset the counter. Only the missing hour is now left out.
 
 ### New: Hourly precipitation history
 

@@ -34,7 +34,7 @@ async def _feed(coord, releases) -> None:
         release = FIRST + timedelta(hours=hour)
         meta = ProductMetadata("RW", release, radars=radars)
         coord._fetch_and_parse = AsyncMock(return_value=({"amount": amount}, {"amount": meta}))
-        now = release + coord.release_delay
+        now = release + coord.schedule.delay
         with patch.object(coordinator_mod.dt_util, "utcnow", return_value=now):
             await coord._async_update_data()
         assert coord.curr_release == release
@@ -174,7 +174,7 @@ async def test_a_release_held_already_is_not_counted_again(make_coordinator, cap
     await _feed(coord, [(0.0, ALL), (None, WITHOUT_PRO)])
     caplog.clear()
 
-    now = FIRST + timedelta(hours=1) + coord.release_delay + timedelta(minutes=10)
+    now = FIRST + timedelta(hours=1) + coord.schedule.delay + timedelta(minutes=10)
     with patch.object(coordinator_mod.dt_util, "utcnow", return_value=now):
         await coord._async_update_data()
 

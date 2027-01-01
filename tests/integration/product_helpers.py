@@ -2,16 +2,81 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
 import numpy as np
+from multidict import CIMultiDict, CIMultiDictProxy
+from yarl import URL
 
 from custom_components.dwd_precipitation import products
+from custom_components.dwd_precipitation.const import KEY_AMOUNT
+from custom_components.dwd_precipitation.coordinator import (
+    CoordinatorData,
+    ProductMetadata,
+)
 from custom_components.dwd_precipitation.products import RadvorRS, RadvorRV
+from custom_components.dwd_precipitation.release_grid import ReleaseGrid
+from custom_components.dwd_precipitation.release_schedule import ReleaseSchedule
 from custom_components.dwd_precipitation.utils import AsyncResponse
 
 from tests.factories.radvor import make_radvor_tar
+
+
+def http_error(status: int) -> aiohttp.ClientResponseError:
+    """What async_get raises for an HTTP error status (404: DWD has no such file)."""
+    info = aiohttp.RequestInfo(URL("https://opendata.dwd.de/"), "GET", CIMultiDictProxy(CIMultiDict()))
+    return aiohttp.ClientResponseError(info, (), status=status)
+
+
+DWD_DOWN = aiohttp.ClientConnectionError("DWD down")
+
+
+class FakeSource:
+    """A product to fetch past releases from, without hass or a coordinator.
+
+    What the running total and the dry streak use of one: the schedule of
+    ``cls``, a fetch answering from ``amounts`` (release -> mm, an exception to
+    raise instead; anything else ``default``), and background work, collected
+    in ``tasks`` as coroutines for a test to await (``run``) or close.
+    """
+
+    def __init__(self, cls, amounts=None, *, default: float | None = 0.0, tz=timezone.utc):
+        self.schedule = ReleaseSchedule(
+            ReleaseGrid(cls.RELEASE_INTERVAL, cls.RELEASE_OFFSET, tz),
+            cls.RELEASE_DELAY,
+            cls.OVERDUE_GRACE,
+        )
+        self.amounts = dict(amounts or {})
+        self.default = default
+        self.fetched: list[datetime] = []
+        self.tasks: list = []
+
+    async def async_fetch_release(self, release: datetime) -> CoordinatorData:
+        self.fetched.append(release)
+        mm = self.amounts.get(release, self.default)
+        if isinstance(mm, Exception):
+            raise mm
+        meta = ProductMetadata(
+            "RW", release, data_start=release - timedelta(hours=1), data_end=release
+        )
+        return CoordinatorData({KEY_AMOUNT: mm}, {KEY_AMOUNT: meta})
+
+    def async_run_in_background(self, work, _name):
+        self.tasks.append(work)
+
+    async def run(self) -> None:
+        """Run the background work collected so far."""
+        tasks, self.tasks = self.tasks, []
+        for work in tasks:
+            await work
+
+    def close(self) -> None:
+        """Drop background work a test inspected but did not run."""
+        for work in self.tasks:
+            work.close()
+        self.tasks = []
 
 
 def executor_jobs(coord):

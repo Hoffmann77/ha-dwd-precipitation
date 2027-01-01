@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import random
 from abc import ABC, abstractmethod
-from collections import defaultdict
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from http import HTTPStatus
-from itertools import product as cartesian_product
-from math import gcd
 from typing import Any, ClassVar
 
 import aiohttp
@@ -32,6 +31,7 @@ from .options import DwdOptions
 from .radar import OutsideGrid
 from .radar.urls import product_url
 from .release_grid import ReleaseGrid
+from .release_schedule import ReleaseSchedule
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -260,6 +260,12 @@ class CoordinatorData:
 type Payload = tuple[dict[str, Any], dict[str, ProductMetadata | None]]
 
 
+# Told of each adopted release before it is published: (release, data, metadata).
+type ReleaseListener = Callable[
+    [datetime, dict[str, Any], dict[str, ProductMetadata | None]], Awaitable[None]
+]
+
+
 class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
     """Abstract per-product data update coordinator.
 
@@ -290,7 +296,7 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
     # have been on OpenData, so it says how late DWD is allowed to be rather
     # than how old the held value may get. It must never be a whole multiple of
     # RELEASE_INTERVAL: that would put the deadline exactly on a later fetch
-    # instant (there is a test for this). See _stale_deadline.
+    # instant (there is a test for this). See ReleaseSchedule.stale_at.
     OVERDUE_GRACE: ClassVar[timedelta] = DEFAULT_OVERDUE_GRACE
 
     # Per-instance fetch offset, set in __init__. Defaults to zero so that a
@@ -342,7 +348,7 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
             hass,
             _LOGGER,
             name=f"{entry.data[CONF_NAME]} {self.PRODUCT_LABEL or self.PRODUCT_KEY}",
-            update_interval=None,  # event-driven via track_time_change_args
+            update_interval=None,  # event-driven via async_track_releases
         )
         self.config_entry = entry
         self.async_client = async_client
@@ -352,6 +358,7 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
         self._fast_poll_failures = 0
         self._stale_unsub = None
         self._fetch_jitter = fetch_jitter_for(entry.entry_id, self.PRODUCT_KEY)
+        self._release_listeners: list[ReleaseListener] = []
         # Whether the last adopted release had data for the location (None
         # before the first), and the radars of the last one that had.
         self._has_data: bool | None = None
@@ -363,89 +370,39 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
     # Concrete helpers
     # ------------------------------------------------------------------
 
-    @cached_property
-    def release_delay(self) -> timedelta:
-        """Return RELEASE_DELAY plus this instance's fetch jitter.
-
-        RELEASE_DELAY is how long after a release's nominal time DWD has the
-        file on OpenData (scripts/check_release_delay.py checks it); this is
-        when we fetch. The schedule, the release lookup and the staleness
-        deadline all use it, so the jitter moves them together and keeps the
-        margins between them.
-
-        """
-        return self.RELEASE_DELAY + self._fetch_jitter
-
-    def _now(self) -> datetime:
-        """Return the current time in this product's own time reference.
-
-        Local time for a USE_LOCAL_TIME product (sf_2350, released at 23:50
-        local time), UTC for the others. Every "which release is ours by now"
-        question goes through here: asked in the wrong reference, it fetches a
-        product hours off its schedule.
-
-        """
-        return dt_util.now() if self.USE_LOCAL_TIME else dt_util.utcnow()
-
     @property
-    def grid(self) -> ReleaseGrid:
-        """Return this product's release grid, in its own time reference.
+    def schedule(self) -> ReleaseSchedule:
+        """Return when this product's releases are due, fetched and written off.
 
-        The grid knows when releases are due: every RELEASE_INTERVAL, at
-        RELEASE_OFFSET past. A USE_LOCAL_TIME product's grid is on Home
-        Assistant's local clock, so its releases are 23 or 25 hours apart on
-        DST changeover days (see ReleaseGrid). Built on each use, so a change
-        of HA's time zone applies.
-
-        """
-        return ReleaseGrid(
-            self.RELEASE_INTERVAL,
-            self.RELEASE_OFFSET,
-            dt_util.get_default_time_zone() if self.USE_LOCAL_TIME else UTC,
-        )
-
-    def _get_latest_release(self, now: datetime) -> datetime:
-        """Return the newest release that is ours to fetch by ``now``.
-
-        The newest release on the grid that is at least release_delay old, i.e.
-        whose file DWD should have published by now. It comes back in UTC.
+        The grid is the product's own: every RELEASE_INTERVAL, at
+        RELEASE_OFFSET past, on Home Assistant's local clock for a
+        USE_LOCAL_TIME product (sf_2350, whose releases are 23 or 25 hours
+        apart on DST changeover days), else in UTC. The delay is RELEASE_DELAY,
+        how long after a release's nominal time DWD has the file on OpenData
+        (scripts/check_release_delay.py checks it), plus this instance's fetch
+        jitter. Built on each use, so a change of HA's time zone applies.
 
         """
-        return self.grid.at_or_before(now - self.release_delay)
-
-    def _stale_deadline(self) -> datetime | None:
-        """Return when the cached value is written off (None: nothing cached).
-
-        The clock starts when the release after the cached one should have been
-        on OpenData, and runs for OVERDUE_GRACE: how long DWD is given to
-        publish a release that is due. Past the deadline the entities turn
-        unavailable if the user chose that (unavailable_when_stale). Anchored
-        there, the deadline never falls on a scheduled fetch, which a deadline
-        counted from the cached release would (ADR 0007).
-
-        """
-        if self.curr_release is None:
-            return None
-
-        # On the product's own clock (see grid): adding 24 h to a UTC
-        # timestamp would put the autumn deadline before the file it waits
-        # for can exist.
-        return (
-            self.grid.next_after(self.curr_release)
-            + self.release_delay
-            + self.OVERDUE_GRACE
+        return ReleaseSchedule(
+            ReleaseGrid(
+                self.RELEASE_INTERVAL,
+                self.RELEASE_OFFSET,
+                dt_util.get_default_time_zone() if self.USE_LOCAL_TIME else UTC,
+            ),
+            delay=self.RELEASE_DELAY + self._fetch_jitter,
+            grace=self.OVERDUE_GRACE,
         )
 
     def _data_is_stale(self, now: datetime) -> bool:
         """Return True if the overdue release has gone unfetched for too long.
 
-        That is, ``now`` is past _stale_deadline. Also True when nothing is
-        cached yet.
+        That is, ``now`` is past the cached release's deadline
+        (ReleaseSchedule.stale_at). Also True when nothing is cached yet.
 
         """
-        deadline = self._stale_deadline()
-
-        return deadline is None or now > deadline
+        return self.curr_release is None or now > self.schedule.stale_at(
+            self.curr_release
+        )
 
     @cached_property
     def options(self) -> DwdOptions:
@@ -488,11 +445,11 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
     def data_is_reportable(self) -> bool:
         """Return whether the cached value may be shown right now.
 
-        _data_is_reportable at the current time, in the product's own time
-        reference. What every entity's availability is based on.
+        _data_is_reportable at the current time. What every entity's
+        availability is based on.
 
         """
-        return self._data_is_reportable(self._now())
+        return self._data_is_reportable(dt_util.utcnow())
 
     @callback
     def _cancel_stale_check(self) -> None:
@@ -518,12 +475,13 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
         """
         self._cancel_stale_check()
 
-        deadline = self._stale_deadline()
-        if deadline is None:
+        if self.curr_release is None:
             return
 
         self._stale_unsub = async_track_point_in_time(
-            self.hass, self._stale_reached, deadline
+            self.hass,
+            self._stale_reached,
+            self.schedule.stale_at(self.curr_release),
         )
 
     @callback
@@ -543,7 +501,7 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
         """Register the timers that fetch each release when it is due.
 
         Called once by async_setup_entry, after the first refresh. Each timer
-        fires at a release time plus release_delay and refreshes the
+        fires at a release time plus the delay and refreshes the
         coordinator. Local-time timers for a USE_LOCAL_TIME product, UTC timers
         for the others. The coordinator registers them itself because it owns
         both the grid and the clock it is read in: registered apart, sf_2350
@@ -559,7 +517,7 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
 
         unsubs = [
             track(self.hass, self._async_release_due, **args)
-            for args in self.track_time_change_args
+            for args in self.schedule.fetch_times()
         ]
         for unsub in unsubs:
             self.config_entry.async_on_unload(unsub)
@@ -574,66 +532,6 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
 
         """
         await self.async_refresh()
-
-    @cached_property
-    def track_time_change_args(self) -> list[dict]:
-        """Return the fewest time-change arguments that fire at every release.
-
-        Each dict (``hour``, ``minute``, ``second``, as values or lists) is
-        passed to Home Assistant's time-change tracker, which fires whenever
-        the clock matches it. The fetch times of a day (each release plus
-        release_delay) are grouped by second, with hours and minutes as lists,
-        when every combination is a fetch time (true for any whole-minute
-        interval); otherwise by minute and second, with the hours as a list.
-        Either way no tracker fires off schedule.
-
-        """
-        release_interval = self.RELEASE_INTERVAL
-        release_delay = self.release_delay
-        release_offset = self.RELEASE_OFFSET
-
-        seconds_per_day = int(timedelta(days=1).total_seconds())
-        interval_seconds = int(release_interval.total_seconds())
-
-        if interval_seconds <= 0:
-            raise ValueError("RELEASE_INTERVAL must be a positive duration.")
-        if interval_seconds > seconds_per_day:
-            raise ValueError("RELEASE_INTERVAL must not exceed 24 hours.")
-
-        cycle_length = seconds_per_day // gcd(interval_seconds, seconds_per_day)
-        base_seconds = int((release_offset + release_delay).total_seconds()) % seconds_per_day
-
-        actual: set[tuple[int, int, int]] = set()
-        for n in range(cycle_length):
-            s = (base_seconds + n * interval_seconds) % seconds_per_day
-            actual.add((s // 3600, (s % 3600) // 60, s % 60))
-
-        # Strategy 1: group by second; hour and minute as lists
-        by_second: dict[int, set[tuple[int, int]]] = defaultdict(set)
-        for h, m, s in actual:
-            by_second[s].add((h, m))
-
-        result: list[dict] | None = []
-        for second, hm_pairs in by_second.items():
-            hours = sorted({hm[0] for hm in hm_pairs})
-            minutes = sorted({hm[1] for hm in hm_pairs})
-            if {(h, m) for h, m in cartesian_product(hours, minutes)} != hm_pairs:
-                result = None
-                break
-            result.append({"hour": hours, "minute": minutes, "second": second})
-
-        if result is not None:
-            return result
-
-        # Strategy 2: group by (minute, second); hour as list
-        by_minute_second: dict[tuple[int, int], list[int]] = defaultdict(list)
-        for h, m, s in actual:
-            by_minute_second[(m, s)].append(h)
-
-        return [
-            {"hour": sorted(hours), "minute": minute, "second": second}
-            for (minute, second), hours in by_minute_second.items()
-        ]
 
     # ------------------------------------------------------------------
     # Fast-poll retry
@@ -745,11 +643,41 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
 
         Called once per release, after a successful fetch and before the data
         is published; may add to ``data``. Must not raise: a failure here must
-        not cost the product its update. Nothing by default; RV keeps its
-        analysis for the rolling-hour series and feeds the rain-events tracker
-        here.
+        not cost the product its update. Tells the release listeners, in the
+        order they were added; an override (RV keeps its analysis for the
+        rolling-hour series) calls this too.
 
         """
+        for listener in self._release_listeners:
+            try:
+                await listener(release, data, metadata)
+            except Exception:  # noqa: BLE001 - the product keeps its update
+                _LOGGER.exception("%s: a release listener failed", self.name)
+
+    @callback
+    def async_add_release_listener(self, listener: ReleaseListener) -> None:
+        """Hand every release this coordinator adopts to ``listener``.
+
+        Called at setup, before the first refresh, by what follows a product
+        across releases (the rain-events tracker, the hourly history). It is
+        awaited before the release is published and may add to its data, so
+        the entities see both at once.
+
+        """
+        self._release_listeners.append(listener)
+
+    @callback
+    def async_amend(self, key: str, value: Any) -> None:
+        """Replace one value of the release shown, and tell the entities.
+
+        For a listener whose result is ready only after the release was
+        published (a background fill). Nothing happens before the first
+        release.
+
+        """
+        if self.data is not None:
+            self.data.data[key] = value
+            self.async_update_listeners()
 
     async def async_fetch_release(self, release: datetime) -> CoordinatorData:
         """Fetch and decode any ``release`` without adopting it.
@@ -761,6 +689,18 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
         """
         data, metadata = await self._fetch_and_parse(release)
         return CoordinatorData(data, metadata)
+
+    @callback
+    def async_run_in_background(
+        self, work: Coroutine[Any, Any, None], name: str
+    ) -> asyncio.Task[None]:
+        """Run ``work`` as a task of the config entry, and return the task.
+
+        For fetching past releases: Home Assistant does not wait for it at
+        startup, and cancels it when the entry unloads.
+
+        """
+        return self.config_entry.async_create_background_task(self.hass, work, name)
 
     # ------------------------------------------------------------------
     # Template method — do not override in subclasses
@@ -842,8 +782,8 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
         raises UpdateFailed with a message for the user.
 
         """
-        now = self._now()
-        latest_release = self._get_latest_release(now)
+        now = dt_util.utcnow()
+        latest_release = self.schedule.latest_due(now)
 
         if self.curr_release is not None and self.curr_release >= latest_release:
             self._stop_fast_polling()

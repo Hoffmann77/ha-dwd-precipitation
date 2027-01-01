@@ -57,6 +57,15 @@ If that warning appears right after setup and data never arrives, the
 location is outside the area that product covers; see
 [Grid cell lookup](grid-lookup.md#which-locations-are-covered).
 
+## After a restart
+
+Every product is downloaded once when Home Assistant starts. The integration
+waits up to 8 seconds for that, so with a normal connection all sensors start
+with a value. A download that takes longer goes on in the background, so it
+does not hold up Home Assistant's startup; its sensors are `unavailable` until
+it is done. That is usually the RV forecast, the largest file (up to about
+18 MB).
+
 ## One product at a time
 
 Each DWD product is fetched on its own schedule, and its failures affect only

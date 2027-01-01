@@ -37,18 +37,18 @@ diagnostics.py        The entry's "Download diagnostics": per product the
 number.py             Each rain warning's lead-time slider: changes the
                       running RainWarning and saves the subentry; the update
                       listener then skips the reload (_apply_lead_times).
-dry_streak.py         Pure "days without rain" logic: the persisted anchor
-                      payload + threshold/downtime-correction helpers and the
-                      unwatched RW hours of a gap, used by the
-                      TimespanWithoutPrecipitationSensor in sensor.py.
+dry_streak.py         DryStreak: the anchor, the gap hours and the order of
+                      their steps; plus the persisted payload and the pure
+                      helpers. The TimespanWithoutPrecipitationSensor in
+                      sensor.py only hands it readings, stores and shows it.
 hourly_history.py     HourlyHistory: the entry's RW hours (store, fill,
                       view) for the "Hourly precipitation history" sensor;
-                      owned by the RW coordinator (see "Hourly history").
+                      follows the RW coordinator (see "Hourly history").
 precipitation_total.py
-                      Pure running-total logic: the persisted total payload
-                      (with its pending backfill), the reading filter, and the
-                      missed-release walk used by the PrecipitationTotalSensor
-                      in sensor.py.
+                      RunningTotal: the total, its pending backfill and the
+                      order of its steps; plus the persisted payload and the
+                      pure helpers. The PrecipitationTotalSensor in sensor.py
+                      only hands it releases, stores it and shows it.
 config_flow.py        UI config flow: collects name + lat/lon; options form
                       with one section per group of sensors, stored flat; the
                       rain-warning subentry flow (user + reconfigure).
@@ -68,9 +68,17 @@ rain_events_tracker.py
                       (store, background fill, save policy).
 save_deadline.py      SaveDeadline: the fixed idle-save time an entry's
                       stores share (6 h; a release does not move it).
+stored_state.py       StateFile/StoredState: one feature's file of an entry:
+                      load once, discard if unreadable, save soon or at the
+                      deadline, save at unload, delete (see "Stored state").
 release_grid.py       ReleaseGrid: a product's release times on its own
                       clock (see "Release timing"). HA-free, no relative
                       imports: the parser and live tiers import it as is.
+release_backlog.py    ReleaseBacklog: the missed releases the totals, the dry
+                      streak and the hourly history still need, and the
+                      rounds that fetch them (see "Missed releases").
+release_schedule.py   ReleaseSchedule: the grid plus delay and grace: which
+                      release is due, when to fetch, when a value is stale.
 radar/                The HA-free core: parsers and pure domain logic (no
                       heavy external deps). Its modules import each other
                       relatively, which works both inside HA and in the
@@ -111,7 +119,7 @@ radar/                The HA-free core: parsers and pure domain logic (no
 One coordinator per product, each on its own schedule — there is no shared
 poll loop.
 
-1. A time-change tracker (`track_time_change_args`) fires at the product's
+1. A time-change tracker (`schedule.fetch_times()`) fires at the product's
    release time and calls `coordinator.async_refresh()`
 2. `_async_update_data()` computes `latest_release`, and returns the cached
    payload untouched if that release was already fetched
@@ -125,8 +133,11 @@ poll loop.
    fetch any past release (the totals' backfill) without moving the
    coordinator. What adopting a release should also do goes in
    `_async_on_new_release(release, data, metadata)`, called once per adopted
-   release before it is published, never raising: RV feeds the rain-events
-   tracker there, and HymecNG hands it each release's type.
+   release before it is published, never raising. What follows a product across
+   releases (the rain-events tracker, the hourly history) is no business of
+   the product: it listens (`async_add_release_listener`, wired in setup),
+   awaited from that hook, so what it adds to `data` is published with the
+   release. A result that is ready later goes in with `async_amend(key, value)`.
 4. The coordinator wraps those in a `CoordinatorData`. Every product has the
    same shape: `data` and `metadata` are dicts keyed by the same sub-keys
    (`KEY_*` in `const.py`, except RV's own), `metadata` holding each value's `ProductMetadata`
@@ -156,7 +167,7 @@ that from turning into noise:
   fetch on the same second and, after a shared DWD outage, retry in lockstep
   forever. Each coordinator takes a whole-second `_fetch_jitter` in
   `[0, MAX_FETCH_JITTER]` (30 s) from `fetch_jitter_for(entry_id, product_key)`
-  and exposes `release_delay = RELEASE_DELAY + _fetch_jitter`. That offset is
+  and puts it in its schedule: `schedule.delay = RELEASE_DELAY + _fetch_jitter`. That offset is
   *derived*, not drawn, so an install keeps it across restarts and reloads: the
   schedule in a user's log is the one they saw last week, and changing an
   unrelated option does not move their fetch times. It is a sha256 digest
@@ -169,17 +180,17 @@ that from turning into noise:
 
   The fetch jitter belongs in the *delay*, not in a sleep before the request.
   The schedule, the release lookup and the staleness deadline are all derived
-  from `release_delay`, so adding it there shifts them together and the margin
+  from `schedule.delay`, so adding it there shifts them together and the margin
   between the fetch grid and the deadline is untouched — a test asserts the
   margin is identical for every jitter value. Delaying the fetch on its own
   would eat that margin instead, and the tightest one is only 60 s. The offset
-  is whole seconds because `track_time_change_args` is built from a whole-second
+  is whole seconds because `fetch_times()` is built from a whole-second
   grid, and never negative, so a fetch is never earlier than the calibrated
   publication lag. `RELEASE_DELAY` stays the pristine class constant that
   `scripts/check_release_delay.py` checks.
 
 - **Staleness is a deadline on the overdue release, not an age limit on the
-  cached one.** `_stale_deadline()` starts its clock when the release *after*
+  cached one.** `schedule.stale_at(release)` starts its clock when the release *after*
   the cached one should have been on OpenData, and runs for
   `OVERDUE_GRACE` — so the tolerance answers "how long do we go on trying
   for a release that is already due", a property of the retrying rather than of
@@ -211,7 +222,7 @@ that from turning into noise:
   just as promptly as the 5-minute ones, because the question is how long DWD is
   given to publish, not how stale the value is allowed to be.
 
-  The coordinator's `grid` (`ReleaseGrid`, see "Release timing") walks the
+  The schedule's `grid` (`ReleaseGrid`, see "Release timing") walks the
   release grid in the product's *own* time
   reference. `sf_2350` is `USE_LOCAL_TIME`, so its releases are 23 or 25 hours
   apart on DST changeover days; adding `RELEASE_INTERVAL` to a UTC timestamp
@@ -219,7 +230,7 @@ that from turning into noise:
 
   For the same reason `async_track_releases()` registers a `USE_LOCAL_TIME`
   product with `async_track_time_change` rather than
-  `async_track_utc_time_change`: `track_time_change_args` describes the
+  `async_track_utc_time_change`: `fetch_times()` describes the
   product's own grid. The registration lives on the coordinator rather than in
   `async_setup_entry` because the grid and the clock it is read in are one
   decision (ADR 0007: registering `sf_2350` in UTC fetched it hours late).
@@ -227,6 +238,13 @@ that from turning into noise:
   refreshes all products concurrently and raises `ConfigEntryNotReady` only if
   *every* one fails. A single dead product (DWD retiring one, say) leaves its
   own entities unavailable and logs a warning, while the rest keep working.
+- **A slow download must not hold up HA's startup** (ADR 0016). HA waits for
+  setup, so the first refreshes run as background tasks of the entry and setup
+  waits for them `FIRST_REFRESH_WAIT` (8 s) at most, with `asyncio.wait`: what
+  is still running (usually RV) is not cancelled, and publishes like any later
+  release. So nothing may assume that a coordinator has data once the entities
+  are added: `data` and `curr_release` can be `None` then, as they always could
+  for a failed product. There is deliberately no option for it.
 - **A cell without data is logged on the change, not per release.** A radar
   dropping out of DWD's composite turns the location's cell into nodata while
   every fetch still succeeds, so nothing above would log it. Each product names
@@ -335,19 +353,39 @@ than one with a source option, because switching the source would make a
 
 **Backfill.** Missed releases (`missed_releases`, at most `max_backfill`: 47
 for RW, 1 for `sf_2350`, what OpenData keeps besides the current release: 48 h
-of RW runs and 48 hourly SF files) go on a `pending` list stored in
-the restore data with the total. `_async_backfill` fetches them oldest first
-and removes each only once it has been added (or turned out to hold no data
-for the cell), so a restart resumes the list (`_start_backfill` at startup)
-and a failed fetch is retried with the next counted release. A new release is
+of RW runs and 48 hourly SF files) go on a `ReleaseBacklog` (see "Missed
+releases"), stored as `pending` in the restore data with the total, so a
+restart resumes it (`start_backfill` at startup). A newly counted release is
 the retry trigger, not every coordinator update: during a DWD outage the
 coordinator's own fast-poll retries would otherwise refetch the backlog each
 minute. Both `missed_releases` and `split_fetchable` cut at the same release,
 `grid.back(current, max_backfill)`, so a DST day counts as one release and the
 walk never goes further back than the window however long the outage: a gap
 older than it is logged once (INFO) and left out, as is a pending entry that
-aged out. One round runs at a time; releases that join meanwhile are picked up
-by the running round, and the state is written once per round.
+aged out. The state is written once per round.
+
+## Missed releases
+
+The totals, the dry streak and the hourly history fetch what they missed
+through one `ReleaseBacklog` each (`release_backlog.py`, ADR 0015). Owners
+`add()` what they need, `start(latest)` a round, get each fetched release in
+`take` and the outcome in `finished`, and store `releases` themselves if they
+must survive a restart. The rules are the same for all:
+
+- One round at a time, newest first; releases that join meanwhile are picked
+  up by the running round. A release leaves the list only once fetched.
+- `is_outage(err)` (`utils.py`) decides after a failure: a 404/410 or an
+  unreadable file is skipped and the round goes on, so one hour DWD never
+  published cannot hold up the ones before it; anything else (connection,
+  timeout, other HTTP errors) ends the round, so an outage costs one request.
+- A skipped release is asked for again only once `latest` has moved on; the
+  latest itself every time, since its 404 usually means DWD is late.
+- Each owner decides when to start: the total with a newly counted release,
+  the dry streak with a new reading, the history with an adopted release; never
+  with a coordinator's own retries.
+
+The rain-events fill is not one of them: it has a time budget and a fixed
+order across three kinds of data.
 
 `Peak intensity next 60 min` / `next 60–120 min` drop the `Precipitation` head
 noun on purpose: they are mm/h rather than mm, and the shorter head stops them
@@ -388,13 +426,17 @@ once released, since renaming one orphans the user's entity.
 
 ## Release timing
 
-Every release computation goes through the coordinator's `grid`, a
+Every release computation goes through the coordinator's `schedule`, a
+`ReleaseSchedule(grid, delay, grace)` built on each use (so a change of HA's
+time zone applies). It is the one place the delay and the grace are applied:
+`latest_due(now)`, `stale_at(release)`, `fetch_times()`; never combine the grid
+and the delay by hand. Its `grid` is a
 `ReleaseGrid(RELEASE_INTERVAL, RELEASE_OFFSET, tz)` on the product's own clock
 (HA's local zone for `USE_LOCAL_TIME`, else UTC): `at_or_before`,
-`next_after`, `previous`, `back`, `walk`. `_get_latest_release()` is the
+`next_after`, `previous`, `back`, `walk`. `schedule.latest_due(now)` is the
 most-recent release that is ours to fetch:
 ```
-latest = grid.at_or_before(now - release_delay)
+latest = grid.at_or_before(now - delay)          (now in UTC)
        = floor((now - RELEASE_DELAY - jitter - RELEASE_OFFSET) / RELEASE_INTERVAL)
          * RELEASE_INTERVAL + RELEASE_OFFSET      (on the grid's wall clock)
 ```
@@ -696,21 +738,25 @@ survive a switch. There is deliberately no fallback to the other product when
 the selected one fails: the entity follows its coordinator's availability.
 
 **Gaps** (ADR 0011). A reading without data cannot reset the streak, so the
-sensor keeps `watched_until`, the end of the newest hour the source reported.
+streak (`DryStreak`) keeps `watched_until`, the end of the newest hour the source reported.
 A new reading whose hour starts after it left time unwatched (no data for the
 cell, DWD failing, HA down: `watched_until` is restored with `dry_since`), and
 `unwatched_hours` lists the RW clock hours overlapping that stretch. They go
-on `gap_hours`, stored with the anchor, and are fetched in the background with
-`rw.async_fetch_release`, newest first, within `RW_KEPT` (47, shared with the
-RW total's `max_backfill`); an hour at or above the threshold moves
-`dry_since` to its end, never back. An hour leaves the list once fetched (dry,
-wet or without data); the first failure ends the round (newest first, so an
-hour deleted early at the old end cannot hold up the rest), and only a *new*
-reading retries, so a
+on a `ReleaseBacklog` (see "Missed releases"), stored as `gap_hours` with the
+anchor, and are fetched with `rw.async_fetch_release` within `RW_KEPT` (47,
+shared with the RW total's `max_backfill`); an hour at or above the threshold
+moves `dry_since` to its end, never back. An hour leaves the list once fetched
+(dry, wet or without data), and only a *new* reading starts a round, so a
 coordinator's own retries never refetch. Hours not released yet wait for a
 later reading. RW for both sources: for `rw` it is the same family the source
 reads (the :00 run of `rw_10min`). SF is not used for gaps: a 24 h total
 against an hourly threshold can only place rain to within a day.
+
+**Startup.** A restored anchor is moved forward by RW's last hour and SF's last
+24 hours (`start`), a new install's anchor is the oldest dry time the two prove.
+Either may still be downloading then. A restored streak does not need them,
+since its downtime is a gap; a new one stays `provisional` and moves back when
+they arrive (`prove_start`), until it rains.
 
 The default is `rw`, but **existing installs keep `rs`**. The config entry is at
 version 1.2: `async_migrate_entry` writes `dry_streak_source: "rs"` into every
@@ -776,19 +822,45 @@ of the bytes (archives are 3.5-17.5 MB), an RV analysis 1-2 requests and 4-7 %.
 - Not worth it elsewhere: RV needs all 25 members every release, HymecNG is one
   gzip chunk, RADOLAN files are a single small HDF5 (RW ~30 KB).
 
-## Rain events
+## Stored state
 
+The rain-events tracker and the hourly history each keep a file per entry, two
+separate ones (ADR 0014), through one `StoredState` each (`stored_state.py`).
+A `StateFile` names the file, its version and its parser; its key and version
+are pinned by a test, since changing either abandons what users have stored.
+
+- Loaded once, on first use, behind a lock. A file that cannot be loaded
+  (damaged, another version's) or whose parser raises is discarded once with
+  the file's own warning, and the state starts empty.
+- `save_soon()` writes within `SOON` (10 s); `save_idle()` at the entry's
+  `SaveDeadline`: a due time `IDLE_SAVE_DELAY` (6 h) ahead that later releases
+  do not move, made in setup and shared by every file of the entry, so a dry
+  day costs four writes. Not a plain long `async_delay_save`: HA restarts that
+  timer on every call, so a store saved with every release would only ever
+  write at shutdown.
+- Unload writes at once (an options reload must read it back). Setup deletes
+  the file of a feature that is off, `async_remove_entry` both.
+
+The owner keeps its data, its validation, and the decision what is urgent. The
+totals and the dry streak use HA's restore data instead.
+
+## Rain events
 The `Rain events` sensor (`sensor.<device>_rain_events`, key
 `radvor_rv_rain_events`) publishes the tracker's view (schema 1) as its
 attributes, a contract with blueprints: field names and semantics in the
 docs page `website/docs/entities/rain-events.md`. `radar/rain_events.py` holds the logic;
 `RainEventsTracker` (`rain_events_tracker.py`) its life in HA (store, fill,
-save policy, warnings); `RadvorRV` only hands it each adopted release in
-`_async_on_new_release` and lends it an analysis fetch and a publish
-callback, `HymecNG` (attached at setup) each adopted release's type and a
-type fetch; `RainEventsSensor` in sensor.py is the entity.
+save policy, warnings); `RainEventsSensor` in sensor.py is the entity. The
+tracker is `entry.runtime_data.rain_tracker`. `build_rain_tracker` makes it in
+one go at setup, once every product exists and before the first refresh: every
+part is a required keyword (an absent one an explicit `None`), so a forgotten
+part is a `TypeError` rather than a gap in the events. It listens to the
+releases of RV and HymecNG, which do not know about it.
+`value_key` picks what it follows: RV's own cell, or with the neighbourhood
+evaluation on the wettest cell nearby. Building one also sets HymecNG's
+`reads_nearby`, so the types around the location are decoded only then.
 
-- **Built when needed.** `RadvorRV.__init__` builds a tracker only when
+- **Built when needed.** `build_rain_tracker` builds a tracker only when
   `tracks_rain_events(entry, options)`: the `rain_events` option (Advanced,
   default off) or any rain-warning subentry (ADR 0013; ADR 0006 had the
   option gate all of it). Without one there is nothing to track, so an entry
@@ -811,8 +883,8 @@ type fetch; `RainEventsSensor` in sensor.py is the entity.
   newest RW hour. That is retention only (`_prune`): the timeline, the fill
   and the events still use the published hour and `_keep_from`, and a test
   asserts the events are the same with 12. With an hourly history that may
-  fetch, setup lends the tracker the newest RW hour held
-  (`attach_rw_hours`), and the fill round also fetches the unknown steps of
+  fetch, the tracker is built with the newest RW hour held
+  (`newest_rw_hour`), and the fill round also fetches the unknown steps of
   `measured` after it (`late_steps_to_fill`), after the published hour's
   analyses and types, within the same budget. They are recorded with
   `record_late`: shown in `measured`, but in `state.late`, which
@@ -847,20 +919,12 @@ type fetch; `RainEventsSensor` in sensor.py is the entity.
   (`_async_fill_and_track`), and the sensor keeps the view it showed before
   (none right after a restart). Later releases queue behind a running round,
   so the tracker always sees releases in order.
-- **Persistence.** One `Store` per entry (`rain_events_store()`). Written
-  `RAIN_SAVE_DELAY` after a release while something is at stake (an event, an
-  unknown step, a wet step in the published hour, a new `last_ended`);
-  otherwise at the entry's `SaveDeadline` (`save_deadline.py`): a due time
-  `IDLE_SAVE_DELAY` (6 h) ahead that later releases do not move, shared by
-  every store of the entry, so a dry day costs four writes. Not a plain long
-  `async_delay_save`: HA restarts that timer on every call, so a store saved
-  with every release would only ever write at shutdown. Unload writes it at once (the tracker's own `entry.async_on_unload`;
-  an options reload must read it back),
-  `async_remove_entry` deletes it. A store that cannot be loaded (damaged, or
-  another version's) or whose records `RainEventsState.from_dict` rejects
-  (every field `update()` reads is checked) is discarded once with a warning:
-  that costs the event ids and up to an hour of history, where keeping it
-  would fail every release. The views are stored too, and must be: an
+- **Persistence.** A file of its own (`RAIN_EVENTS_FILE`, see "Stored
+  state"), saved soon while something is at stake (an event, an unknown step,
+  a wet step in the published hour, a new `last_ended`), else at the idle
+  deadline. `RainEventsState.from_dict` checks every field `update()` reads;
+  a discarded file costs the event ids and up to an hour of history, where
+  keeping it would fail every release. The views are stored too, and must be: an
   `unseen` event is republished from its last view, and the stored view
   answers the same release after a restart without processing it twice.
 - **Isolation.** A tracker failure is logged once and leaves the attribute
@@ -892,22 +956,24 @@ keeps, for blueprints that sum rain over many hours (ADR 0014):
   `hourly_history_hours` (1-168, default 72) and `hourly_history_fetch`
   (default on). Off removes the entity from the registry and setup deletes
   the store, like Rain events.
-- **Owned by the RW coordinator** (`RadolanRW.history`), never by an entity:
+- **Follows the RW coordinator**, never an entity (`build_hourly_history` at
+  setup; `entry.runtime_data.hourly_history`, and `RadolanRW.history` for the
+  lookup below):
   the total can be disabled, and the history must not depend on it. Not on
   `RadolanRW10`, which inherits from `RadolanRW`: its sliding hours are not
   clock hours.
-- **Kept, not fetched again.** `_async_on_new_release` records the adopted
+- **Kept, not fetched again.** Its release listener records the adopted
   hour; `RadolanRW.async_fetch_release` records every hour another caller
   downloads (the total's backfill, the dry streak's gap check) and answers an
   hour already held from the history, with the clock-hour window as metadata.
   That is the one exception to `async_fetch_release` having no side effects.
-- **Fill.** With the fetch option, every adopted release starts a background
-  round fetching the missing hours OpenData still keeps (`RW_KEPT`, in
-  `const.py`), newest first; the first failure ends it (one INFO per run of
-  failures) and the next release retries. The fill downloads through
-  `_async_fetch_hour`, past the lookup.
+- **Fill.** With the fetch option, every adopted release starts a round of the
+  history's `ReleaseBacklog` (see "Missed releases") for the missing hours
+  OpenData still keeps (`RW_KEPT`, in `const.py`), with one INFO per run of
+  rounds with a failure. Its list is recomputed from the hours held, not
+  stored. The fill downloads through `async_download_hour`, past the lookup.
 - **View.** The window ends at the newest RW hour *due*
-  (`grid.at_or_before(now - release_delay)`), so a late hour shows in
+  (`schedule.latest_due(now)`), so a late hour shows in
   `missing` instead of vanishing. `hours` maps each held hour's end to its mm
   (`None`: no data for the cell); `missing` lists the rest; `hours_kept`.
   The state is the newest hour held. Always available: the hours held stay
@@ -918,10 +984,9 @@ keeps, for blueprints that sum rain over many hours (ADR 0014):
   is missing or without data. Only with the history, and only for N up to
   `hourly_history_hours`; the others are removed from the registry.
   Availability is RW's (`data_is_reportable`), unlike the history sensor.
-- **Persistence.** One `Store` per entry (`hourly_history_store()`), on the
-  entry's `SaveDeadline`, written 10 s after a fill round that added hours,
-  at unload, and deleted in `async_remove_entry`. A store that cannot be read
-  is discarded with a warning; the fill refetches what OpenData keeps.
+- **Persistence.** A file of its own (`HISTORY_FILE`, see "Stored state"),
+  saved at the idle deadline and soon after a fill round that fetched hours.
+  If it had to be discarded, the fill refetches what OpenData keeps.
 
 ## Rain warnings
 

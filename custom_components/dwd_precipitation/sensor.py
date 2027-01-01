@@ -34,6 +34,7 @@ from .const import (
     KEY_NEXT_60_120,
     KEY_NEXT_120,
     KEY_PRECIPITATION_TYPE,
+    KEY_RAIN_EVENTS,
     KEY_PRECIPITATION_TYPE_NEARBY,
     OUTLOOK_STATES,
     ROLLING_TOTAL_HOURS,
@@ -45,12 +46,9 @@ from .const import (
 )
 from .coordinator import BaseProductUpdateCoordinator, ProductMetadata
 from .dry_streak import (
+    DryStreak,
     DryStreakExtraData,
-    downtime_correction,
-    fresh_anchor,
     amount_reading,
-    release_reading,
-    unwatched_hours,
 )
 from .entity import (
     DwdCoordinatorEntity,
@@ -66,10 +64,7 @@ from .radar import rain_warning
 from .radar.nearby import uniform_nearby, upstream_nearest
 from .precipitation_total import (
     PrecipitationTotalExtraData,
-    counted_on_grid,
-    countable,
-    missed_releases,
-    split_fetchable,
+    RunningTotal,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -547,15 +542,13 @@ async def async_setup_entry(
 
     # The hourly history is opt-in too, and goes with its option likewise.
     # So do the rolling totals summed from it, each only for a window it holds.
-    rw = coordinators.get("rw")
-    history = getattr(rw, "history", None)
-    if rw is not None and isinstance(history, HourlyHistory):
-        entities.append(HourlyHistorySensor(rw, history))
+    if (history := entry.runtime_data.hourly_history) is not None:
+        entities.append(HourlyHistorySensor(coordinators["rw"], history))
     else:
         _remove_sensor(hass, entry, HOURLY_HISTORY_SENSOR.key)
     for hours, description in zip(ROLLING_TOTAL_HOURS, ROLLING_TOTAL_SENSORS):
-        if rw is not None and isinstance(history, HourlyHistory) and hours <= history.hours_kept:
-            entities.append(RollingTotalSensor(rw, description, history, hours))
+        if history is not None and hours <= history.hours_kept:
+            entities.append(RollingTotalSensor(coordinators["rw"], description, history, hours))
         else:
             _remove_sensor(hass, entry, description.key)
 
@@ -692,7 +685,7 @@ class RainEventsSensor(DwdCoordinatorEntity, SensorEntity):
         if self.coordinator.data is None or self.coordinator.data.data is None:
             return None
 
-        return self.coordinator.data.data.get("rain_events")
+        return self.coordinator.data.data.get(KEY_RAIN_EVENTS)
 
     @property
     def native_value(self) -> str | None:
@@ -750,8 +743,7 @@ class HourlyHistorySensor(DwdCoordinatorEntity, SensorEntity):
 
     def _latest(self) -> datetime:
         """Return the end of the newest RW hour that is due now."""
-        rw = self.coordinator
-        return rw.grid.at_or_before(dt_util.utcnow() - rw.release_delay)
+        return self.coordinator.schedule.latest_due(dt_util.utcnow())
 
     @property
     def native_value(self) -> datetime | None:
@@ -816,7 +808,7 @@ class RollingTotalSensor(DwdCoordinatorEntity, SensorEntity):
     def _end(self) -> datetime | None:
         """Return the end of the newest hour held, up to the newest one due."""
         rw = self.coordinator
-        return self._history.newest(rw.grid.at_or_before(dt_util.utcnow() - rw.release_delay))
+        return self._history.newest(rw.schedule.latest_due(dt_util.utcnow()))
 
     @property
     def native_value(self) -> float | None:
@@ -969,15 +961,9 @@ class RainWarningStatusSensor(RainWarningEntity, RestoreEntity, SensorEntity):
 class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity):
     """Running total of a RADOLAN accumulation product, one release at a time.
 
-    Counts every release once, keyed on its timestamp (see precipitation_total).
-    The first release seen after setup only sets the starting point: its window
-    predates the sensor, so the total starts at 0. After a gap -- Home Assistant
-    was down, or DWD failed for longer than a release -- the missed releases go
-    on a pending list that is stored with the total, and are fetched in the
-    background and added as they arrive. A release leaves the list only once it
-    is added, so neither a restart nor a failed fetch loses it: what is left is
-    tried again at startup and with every new release, until it is too old for
-    OpenData to still serve.
+    Shows a RunningTotal (precipitation_total.py), which does the counting:
+    the sensor hands it the coordinator's releases, and stores and restores it
+    with the entity's state.
 
     """
 
@@ -992,18 +978,16 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
 
         ``coordinator`` is the product it counts (RW or sf_2350),
         ``description`` names it and says how many missed releases OpenData
-        still keeps. The total starts at the first release seen, and missed
-        releases wait on the pending list.
+        still keeps.
 
         """
         super().__init__(coordinator, description)
-        # A counted release always has a total: _last_release is set only
-        # together with _total (async_added_to_hass keeps that for a damaged
-        # restore payload too).
-        self._total: float | None = None
-        self._last_release: datetime | None = None
-        self._pending: list[datetime] = []
-        self._backfilling = False
+        self._sum = RunningTotal(
+            coordinator,
+            description.max_backfill,
+            label=lambda: self.entity_id,
+            changed=lambda: self.async_write_ha_state(),
+        )
 
     @property
     def available(self) -> bool:
@@ -1014,7 +998,7 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         missed releases are added once they can be fetched.
 
         """
-        return self._total is not None
+        return self._sum.total is not None
 
     @property
     def native_value(self) -> float | None:
@@ -1024,7 +1008,8 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         None until the first release is counted.
 
         """
-        return None if self._total is None else round(self._total, 2)
+        total = self._sum.total
+        return None if total is None else round(total, 2)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -1034,7 +1019,7 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         counted, which is the end of its window.
 
         """
-        return {"counted_until": iso(self._last_release)}
+        return {"counted_until": iso(self._sum.last_release)}
 
     @property
     def extra_restore_state_data(self) -> PrecipitationTotalExtraData:
@@ -1044,11 +1029,7 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         start (see async_added_to_hass).
 
         """
-        return PrecipitationTotalExtraData(
-            total=self._total,
-            last_release=self._last_release,
-            pending=list(self._pending),
-        )
+        return self._sum.as_stored()
 
     @callback
     def async_entity_id_changed(self, old_entity_id: str) -> None:
@@ -1066,7 +1047,7 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
     async def async_added_to_hass(self) -> None:
         """Restore the total and count whatever was released in the meantime.
 
-        Called by Home Assistant when the entity is added, after the
+        Called by Home Assistant when the entity is added, normally after the
         coordinator's first refresh. The stored total is restored, the current
         release counted, releases missed while Home Assistant was down go on
         the pending list, and the backfill a restart interrupted resumes.
@@ -1075,28 +1056,19 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         await super().async_added_to_hass()
 
         if (restored := await self.async_get_last_extra_data()) is not None:
-            self._restore(PrecipitationTotalExtraData.from_dict(restored.as_dict()))
+            self._sum.restore(PrecipitationTotalExtraData.from_dict(restored.as_dict()))
 
-        # coordinator.data is already populated by the first refresh.
-        self._count_new_release()
+        # The first refresh has usually fetched a release already.
+        self._count()
         # Resume a backfill a restart interrupted, even with no new release.
-        self._start_backfill()
+        self._sum.start_backfill()
 
-    def _restore(self, data: PrecipitationTotalExtraData) -> None:
-        """Adopt a restored total, on the product's current release grid.
-
-        Takes the total, the newest release counted and the pending list. A
-        total stored by an older version may sit off the grid (RW at :50); it
-        is mapped onto it once (see counted_on_grid). Without a counted
-        release, counting starts over from the next release.
-
-        """
-        self._total = data.total
-        if data.total is None or data.last_release is None:
-            return  # Without a total, nothing was counted: start over.
-
-        self._last_release = counted_on_grid(self.coordinator.grid, data.last_release)
-        self._pending = data.pending
+    @callback
+    def _count(self) -> None:
+        """Hand the coordinator's current release to the total, if it has one."""
+        release, cdata = self.coordinator.curr_release, self.coordinator.data
+        if release is not None and cdata is not None:
+            self._sum.on_release(release, cdata.data.get(KEY_AMOUNT))
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -1106,144 +1078,8 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         brought nothing new.
 
         """
-        self._count_new_release()
+        self._count()
         super()._handle_coordinator_update()
-
-    @callback
-    def _count_new_release(self) -> None:
-        """Add the coordinator's release to the total if it is a new one.
-
-        Keyed on the release time, so a release seen twice is counted once. The
-        first one only fixes the starting point, since its window began before
-        the sensor existed. Releases missed since the last one counted go on
-        the pending list, and a backfill is started.
-
-        """
-        release = self.coordinator.curr_release
-        cdata = self.coordinator.data
-        if release is None or cdata is None:
-            return
-
-        if self._last_release is not None and release <= self._last_release:
-            return
-
-        if self._last_release is None:
-            # First release ever seen: it fixes the starting point only.
-            self._total = self._total or 0.0
-            self._last_release = release
-            return
-
-        missed, lost = missed_releases(
-            self.coordinator.grid,
-            self._last_release,
-            release,
-            self.entity_description.max_backfill,
-        )
-        if lost:
-            _LOGGER.info(
-                "%s: the DWD releases from %s to %s were missed and are too old "
-                "to fetch now, so the total leaves them out",
-                self.entity_id,
-                lost[0].isoformat(),
-                lost[1].isoformat(),
-            )
-
-        if (value := countable(cdata.data.get(KEY_AMOUNT))) is not None:
-            self._total = (self._total or 0.0) + value
-        self._last_release = release
-        self._pending = sorted(set(self._pending) | set(missed))
-
-        # A new release means DWD is serving again: retry what is missing.
-        self._start_backfill()
-
-    @callback
-    def _start_backfill(self) -> None:
-        """Give up on releases too old to fetch, and fetch the rest.
-
-        Pending releases OpenData no longer keeps are dropped and logged once.
-        The rest are fetched in a background task, one round at a time; a round
-        already running picks up what joined.
-
-        """
-        if self._last_release is None:
-            return
-
-        self._pending, gone = split_fetchable(
-            self.coordinator.grid,
-            self._pending,
-            self._last_release,
-            self.entity_description.max_backfill,
-        )
-        if gone:
-            _LOGGER.info(
-                "%s: %s missed DWD release(s) from %s to %s could not be "
-                "fetched while DWD still served them, so the total leaves "
-                "them out",
-                self.entity_id,
-                len(gone),
-                gone[0].isoformat(),
-                gone[-1].isoformat(),
-            )
-
-        if not self._pending or self._backfilling:
-            return
-
-        self._backfilling = True
-        self.coordinator.config_entry.async_create_background_task(
-            self.hass,
-            self._async_backfill(),
-            f"{self.entity_id} backfill",
-        )
-
-    async def _async_backfill(self) -> None:
-        """Fetch the pending releases, oldest first, and add them to the total.
-
-        Each is tried once per round, including any that join the list while
-        the round runs. A release leaves the list only once it is fetched; a
-        failure stays for the next round, which the next new release starts.
-        The state is written once per round.
-
-        """
-        tried: set[datetime] = set()
-        failed = 0
-        added = False
-        try:
-            while todo := [r for r in self._pending if r not in tried]:
-                release = todo[0]
-                tried.add(release)
-                try:
-                    fetched = await self.coordinator.async_fetch_release(release)
-                    value = fetched.data.get(KEY_AMOUNT)
-                except Exception as err:  # noqa: BLE001 - retried next round
-                    _LOGGER.debug(
-                        "%s: could not backfill %s: %s",
-                        self.entity_id,
-                        release.isoformat(),
-                        err,
-                    )
-                    failed += 1
-                    continue
-
-                if release not in self._pending:
-                    continue  # given up on while it was being fetched
-                self._pending.remove(release)
-                if (mm := countable(value)) is not None:
-                    self._total = (self._total or 0.0) + mm
-                    added = True
-        finally:
-            self._backfilling = False
-            # One state write per round, not one per release: a restart after
-            # two days down backfills 47 releases.
-            if added:
-                self.async_write_ha_state()
-
-        if failed:
-            _LOGGER.debug(
-                "%s: %s missed DWD release(s) could not be fetched yet; they "
-                "are retried with the next release",
-                self.entity_id,
-                failed,
-            )
 
 
 # Where each dry-streak source keeps its past-hour total.
@@ -1266,20 +1102,11 @@ class TimespanWithoutPrecipitationSensor(
 ):
     """Number of days since precipitation last reached the reset threshold.
 
-    Counts elapsed time since an anchor (``dry_since``). The anchor is re-set
-    whenever the past-hour total of the dry-streak source (RW or RS ``_000``,
-    see ``CONF_DRY_STREAK_SOURCE``) reaches the configurable threshold, and
-    stands otherwise, so the value grows continuously while it stays dry and
-    drops back to ~0 when it rains. The anchor is persisted across restarts and
-    corrected on startup against the RW/SF accumulation products to catch rain
-    during downtime.
-
-    A reading without data cannot reset the streak, so time the source did not
-    watch for more than its hour (no data for the location, DWD failing, Home
-    Assistant down) is checked against RW instead: once the source reports
-    again, the RW clock hours of the gap are fetched from OpenData in the
-    background, and one that reached the threshold resets the streak to its
-    end (see unwatched_hours).
+    Shows the time since a DryStreak's anchor (dry_streak.py), which grows
+    continuously while it stays dry and drops back to ~0 when it rains. The
+    sensor hands the streak the past-hour total of the dry-streak source (RW or
+    RS ``_000``, see ``CONF_DRY_STREAK_SOURCE``), and stores and restores it
+    with the entity's state.
 
     """
 
@@ -1299,200 +1126,33 @@ class TimespanWithoutPrecipitationSensor(
 
         """
         super().__init__(coordinator, DRY_STREAK_SENSOR)
-        self._dry_since: datetime | None = None
         # Where the source keeps its past-hour total (see _PAST_HOUR_KEY).
         self._sub_key = sub_key
         # The analyses that correct the anchor for rain during downtime:
         # RW's last clock hour and SF's last 24 h, whatever the source.
         self._hourly = hourly
         self._daily = daily
-        # The end of the newest hour the source reported, and the RW hours
-        # still to fetch for the time before it that it did not watch.
-        self._watched_until: datetime | None = None
-        self._gap_hours: list[datetime] = []
-        self._filling = False
+        self._streak = DryStreak(
+            coordinator.options.precipitation_reset_threshold,
+            hourly,
+            label=lambda: self.entity_id,
+            changed=lambda: self.async_write_ha_state(),
+        )
 
-    @property
-    def _threshold(self) -> float:
-        """Return the configured rain reset threshold in mm.
+    def _process(self) -> None:
+        """Hand the source's latest past-hour total to the streak.
 
-        A past-hour total at or above it resets the streak.
-
-        """
-        return self.coordinator.options.precipitation_reset_threshold
-
-    def _reading(self) -> tuple[Any, ProductMetadata | None]:
-        """Return the source's past-hour total and its metadata, unconverted.
-
-        Either part is None when the coordinator has nothing.
+        Dated by the end of its hour, the release time in its metadata.
 
         """
         cdata = self.coordinator.data
         if cdata is None:
-            return None, None
-
-        return cdata.data.get(self._sub_key), cdata.metadata.get(self._sub_key)
-
-    def _precip_now(self) -> float | None:
-        """Return the source's latest past-hour total (mm), or None.
-
-        None when the source has no value or holds NaN, so a missing reading
-        never resets the streak.
-
-        """
-        value, _ = self._reading()
-        if value is None:
-            return None
-
-        value = float(value)
-
-        return None if value != value else value  # drop NaN
-
-    def _reading_end(self) -> datetime | None:
-        """Return the end of the source's hour (its release time), or None."""
-        _, meta = self._reading()
-
-        return getattr(meta, "source_timestamp", None)  # UTC-aware
-
-    def _measurement_time(self) -> datetime:
-        """Return the end of the source's hour, falling back to utcnow().
-
-        A reset is dated to when the rain was measured (the release time of the
-        reading), not to when it was fetched, which can be about half an hour
-        later.
-
-        """
-        return self._reading_end() or dt_util.utcnow()
-
-    def _process(self) -> None:
-        """Reset the dry-since anchor if the latest hour reached the threshold.
-
-        Called on every coordinator update. The first reading also sets the
-        anchor when there is none yet. A new reading that leaves time unwatched
-        before its hour queues the RW hours of that gap and starts fetching
-        them; a reading without data counts as not watched.
-
-        """
-        precip = self._precip_now()
-        if precip is not None and self._watch(self._reading_end()):
-            self._start_gap_fill()
-
-        if precip is not None and precip >= self._threshold:
-            self._dry_since = self._measurement_time()  # it rained -> reset
-        elif self._dry_since is None:
-            self._dry_since = self._measurement_time()  # first observation
-
-    def _watch(self, end: datetime | None) -> bool:
-        """Record that the source watched the hour ending at ``end``.
-
-        Queues the RW hours of any stretch before that hour the streak did not
-        watch (see unwatched_hours). True if the reading is newer than any
-        before it, which is also when a failed gap fetch is retried: the
-        coordinator's own retries bring nothing new and retry nothing here.
-
-        """
-        if end is None or (
-            self._watched_until is not None and end <= self._watched_until
-        ):
-            return False
-
-        if self._watched_until is not None and self._hourly is not None:
-            gap = unwatched_hours(self._hourly.grid, self._watched_until, end)
-            self._gap_hours = sorted(set(self._gap_hours) | set(gap))
-        self._watched_until = end
-
-        return True
-
-    def _start_gap_fill(self) -> None:
-        """Give up on gap hours too old to fetch, and fetch those released.
-
-        RW hours OpenData no longer keeps are dropped and logged once; hours
-        not released yet wait for a later reading. The rest are fetched in a
-        background task, one round at a time.
-
-        """
-        rw = self._hourly
-        if rw is None or not self._gap_hours or self._filling:
             return
 
-        latest = rw.grid.at_or_before(dt_util.utcnow() - rw.release_delay)
-        self._gap_hours, gone = split_fetchable(
-            rw.grid, self._gap_hours, latest, RW_KEPT
+        metadata = cdata.metadata.get(self._sub_key)
+        self._streak.on_reading(
+            cdata.data.get(self._sub_key), getattr(metadata, "source_timestamp", None)
         )
-        if gone:
-            _LOGGER.info(
-                "%s: the DWD RW hours from %s to %s, which the dry-streak "
-                "source did not cover, could not be checked for rain while DWD "
-                "still served them, so rain in them does not reset the streak",
-                self.entity_id,
-                gone[0].isoformat(),
-                gone[-1].isoformat(),
-            )
-
-        if not any(hour <= latest for hour in self._gap_hours):
-            return
-
-        self._filling = True
-        rw.config_entry.async_create_background_task(
-            self.hass,
-            self._async_fill_gap(rw, latest),
-            f"{self.entity_id} gap check",
-        )
-
-    async def _async_fill_gap(
-        self, rw: BaseProductUpdateCoordinator, latest: datetime
-    ) -> None:
-        """Fetch the released gap hours, newest first, and reset on rain.
-
-        An hour leaves the list once fetched, whether it reached the threshold,
-        stayed below it or held no data for the location. The first failed
-        fetch ends the round, so an RW outage costs one request per new
-        reading; the next new reading retries. Newest first, so an hour DWD
-        deleted a little early at the old end of the window cannot hold up
-        the rest. The state is written once per round, and only if the
-        anchor moved.
-
-        """
-        moved = False
-        try:
-            while todo := [hour for hour in self._gap_hours if hour <= latest]:
-                hour = todo[-1]
-                try:
-                    fetched = await rw.async_fetch_release(hour)
-                except Exception as err:  # noqa: BLE001 - retried next reading
-                    _LOGGER.debug(
-                        "%s: could not fetch RW %s to check a gap: %s",
-                        self.entity_id,
-                        hour.isoformat(),
-                        err,
-                    )
-                    break
-
-                if hour not in self._gap_hours:
-                    continue  # given up on while it was being fetched
-                self._gap_hours.remove(hour)
-                reading = release_reading(fetched)
-                # No data for the cell (None or NaN) cannot reset, like dry.
-                if reading.value is None or not reading.value >= self._threshold:
-                    continue
-
-                rain_end = reading.end or hour
-                if self._dry_since is None or rain_end > self._dry_since:
-                    _LOGGER.info(
-                        "%s: the dry-streak source did not cover the hour "
-                        "ending %s (no data for the location, or Home Assistant "
-                        "was down), and DWD's RW analysis shows %.1f mm in it; "
-                        "the streak now counts from then",
-                        self.entity_id,
-                        rain_end.isoformat(),
-                        reading.value,
-                    )
-                    self._dry_since = rain_end
-                    moved = True
-        finally:
-            self._filling = False
-            if moved:
-                self.async_write_ha_state()
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -1529,29 +1189,30 @@ class TimespanWithoutPrecipitationSensor(
         await super().async_added_to_hass()
 
         if (restored := await self.async_get_last_extra_data()) is not None:
-            data = DryStreakExtraData.from_dict(restored.as_dict())
-            self._dry_since = data.dry_since
-            self._watched_until = data.watched_until
-            self._gap_hours = data.gap_hours
+            self._streak.restore(DryStreakExtraData.from_dict(restored.as_dict()))
 
-        now = dt_util.utcnow()
-        rw = amount_reading(self._hourly)
-        sf = amount_reading(self._daily)
-
-        if self._dry_since is not None:
-            # Clamp a stale restored anchor forward if RW/SF show recent rain.
-            correction = downtime_correction(self._threshold, rw, sf, now)
-            if correction is not None and correction > self._dry_since:
-                self._dry_since = correction
-        else:
-            # Fresh install: establish the oldest provable dry time.
-            self._dry_since = fresh_anchor(self._threshold, rw, sf, now)
-
-        # coordinator.data is already populated by the first refresh; catch up
+        self._streak.start(amount_reading(self._hourly), amount_reading(self._daily))
+        if self._streak.provisional:
+            # A new install's start rests on RW and SF. One whose first
+            # download outlasted setup still counts when it arrives.
+            for analysis in (self._hourly, self._daily):
+                if analysis is not None and analysis.data is None:
+                    self.async_on_remove(
+                        analysis.async_add_listener(self._on_late_analysis)
+                    )
+        # The first refresh has usually fetched a reading already; catch up
         # once. Time since the restored watched_until is a gap like any other.
         self._process()
         # Resume a gap check a restart interrupted, even with no new reading.
-        self._start_gap_fill()
+        self._streak.start_gap_fill()
+
+    @callback
+    def _on_late_analysis(self) -> None:
+        """Let RW or SF, arrived after setup, prove a longer dry time."""
+        if self._streak.prove_start(
+            amount_reading(self._hourly), amount_reading(self._daily)
+        ):
+            self.async_write_ha_state()
 
     @property
     def extra_restore_state_data(self) -> DryStreakExtraData:
@@ -1560,11 +1221,14 @@ class TimespanWithoutPrecipitationSensor(
         Home Assistant stores it and hands it back at the next start.
 
         """
-        return DryStreakExtraData(
-            dry_since=self._dry_since,
-            watched_until=self._watched_until,
-            gap_hours=list(self._gap_hours),
-        )
+        return self._streak.as_stored()
+
+    def _dry_seconds(self) -> float | None:
+        """Return how long it has been dry, never negative; None without an anchor."""
+        if self._streak.dry_since is None:
+            return None
+
+        return max((dt_util.utcnow() - self._streak.dry_since).total_seconds(), 0.0)
 
     @property
     def native_value(self) -> float | None:
@@ -1574,12 +1238,9 @@ class TimespanWithoutPrecipitationSensor(
         0 at a reset; None until there is an anchor.
 
         """
-        if self._dry_since is None:
-            return None
+        seconds = self._dry_seconds()
 
-        seconds = max((dt_util.utcnow() - self._dry_since).total_seconds(), 0.0)
-
-        return round(seconds / 86400, 4)
+        return None if seconds is None else round(seconds / 86400, 4)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -1589,12 +1250,11 @@ class TimespanWithoutPrecipitationSensor(
         an anchor; ``dry_since`` is the anchor itself.
 
         """
-        if self._dry_since is None:
+        seconds = self._dry_seconds()
+        if seconds is None:
             return {"hours_without_precipitation": None}
-
-        seconds = max((dt_util.utcnow() - self._dry_since).total_seconds(), 0.0)
 
         return {
             "hours_without_precipitation": round(seconds / 3600, 2),
-            "dry_since": self._dry_since.isoformat(),
+            "dry_since": iso(self._streak.dry_since),
         }

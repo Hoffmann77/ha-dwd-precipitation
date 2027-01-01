@@ -153,6 +153,19 @@ class AsyncResponse:
     headers: Mapping[str, str] = field(default_factory=dict)
 
 
+def is_outage(err: Exception) -> bool:
+    """Return whether a failed fetch means DWD is not serving, not just one file.
+
+    True for a connection error, a timeout and every HTTP error but 404 and
+    410: the next file would most likely fail too. False when only this file is
+    the problem: DWD does not have it, or it arrived and could not be read.
+
+    """
+    if isinstance(err, aiohttp.ClientResponseError):
+        return err.status not in (404, 410)
+    return isinstance(err, (aiohttp.ClientError, TimeoutError))
+
+
 def _validate_url(url: str) -> None:
     """Reject any URL that is not HTTPS on a trusted DWD host.
 

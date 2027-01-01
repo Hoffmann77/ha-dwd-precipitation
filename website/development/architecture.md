@@ -17,15 +17,19 @@ rules, and the [ADRs](/development/adr) the reasoning behind them.
 | `products.py` | One coordinator subclass per DWD product: URL, fetch, parse, grid lookup |
 | `entity.py` | `DwdCoordinatorEntity`, the base of every entity: unique id, device, availability, the description mechanism |
 | `sensor.py`, `binary_sensor.py` | The entity descriptions and the special sensors (totals, dry streak, rain events, rain warnings) |
-| `dry_streak.py`, `precipitation_total.py` | Pure logic of the dry streak and the running totals |
-| `rain_events_tracker.py` | The rain events of one entry in Home Assistant: store, background fill, save policy |
+| `dry_streak.py`, `precipitation_total.py` | `DryStreak` and `RunningTotal`: what the two sensors keep between releases, and the order of their steps |
+| `release_backlog.py` | `ReleaseBacklog`: the missed releases a feature still needs, and the background rounds that fetch them |
+| `rain_events_tracker.py` | The rain events of one entry in Home Assistant: background fill, tracking, what is urgent to save |
+| `hourly_history.py` | The measured hours an entry keeps, and the fill of those it missed |
+| `stored_state.py`, `save_deadline.py` | How those two keep a file each: loading, discarding, saving together every 6 hours or at once, deleting |
 | `release_grid.py` | `ReleaseGrid`: a product's release times on its own clock |
+| `release_schedule.py` | `ReleaseSchedule`: the grid plus the publication delay and the grace period: which release is due, when to fetch it, when a value is too old |
 | `config_flow.py`, `options.py` | Setup and options form, and the rain-warning subentry flow; `DwdOptions`, the options as one typed snapshot, and `rain_warning_rule()` for a warning's data |
 | `utils.py` | The HTTP helper, a per-entry download cache, a failure latch |
 | `radar/` | The Home-Assistant-free core: ODIM_H5 readers, the grid, range reads of tar archives, nowcast, rain-event and rain-warning logic |
 
-`radar/` and `release_grid.py` import nothing from Home Assistant, so the
-parser and reference test tiers can test them without it.
+`radar/`, `release_grid.py` and `release_schedule.py` import nothing from Home
+Assistant, so they can be tested with plain dates and files.
 
 ## Data flow
 
@@ -49,12 +53,15 @@ own schedule.
 `_fetch_and_parse` has no side effects, so any past release can be fetched
 without moving the coordinator; the totals' backfill and the dry streak's gap
 check rely on it. Whatever adopting a release should also do goes into
-`_async_on_new_release`, which never raises.
+`_async_on_new_release`, which never raises. What follows a product across
+releases (the rain-events tracker, the hourly history) registers as a release
+listener at setup; the product does not know it, and what a listener adds to
+the data is published together with the release.
 
 ## Release timing
 
-Every release computation goes through the coordinator's `ReleaseGrid`, on
-the product's own clock: UTC for most products, Home Assistant's local zone
+Every release computation goes through the coordinator's `ReleaseSchedule`.
+Its `ReleaseGrid` runs on the product's own clock: UTC for most products, Home Assistant's local zone
 for the daily `sf_2350`, whose releases are 23 or 25 hours apart on
 daylight-saving changeover days.
 
@@ -83,6 +90,10 @@ Fetches fail routinely: DWD publishing a few minutes late is the normal case.
   [ADR 0007](/development/adr/0007-staleness-deadline-on-the-overdue-release).
 - **One failing product does not take the entry down.** Setup only fails if
   every product fails.
+- **A slow download does not hold up the startup.** Setup waits at most
+  8 seconds for the first downloads; what is still running goes on in the
+  background and publishes when done
+  ([ADR 0016](/development/adr/0016-setup-waits-8-seconds-for-the-first-downloads)).
 - **A cell without data is logged on the change.** When a radar drops out of
   DWD's composite, every fetch still succeeds but the cell is empty; the
   coordinator logs one warning when data goes (naming the missing radars) and
@@ -117,7 +128,10 @@ whole archive, with one warning per run of fallbacks.
 
 - **Running totals** are keyed on the release, never on the value changing,
   and backfill missed releases from a stored pending list
-  ([ADR 0005](/development/adr/0005-running-totals)).
+  ([ADR 0005](/development/adr/0005-running-totals)). The totals, the dry
+  streak and the hourly history fetch what they missed through the same
+  `ReleaseBacklog`: a file DWD does not have is skipped, an outage ends the
+  round ([ADR 0015](/development/adr/0015-a-missing-file-does-not-hold-up-a-backlog)).
 - **Timespan without precipitation** binds to the coordinator of the chosen
   source; RW is counted from its 10-minute runs
   ([ADR 0003](/development/adr/0003-rw-10-minute-runs-only-for-the-dry-streak)),

@@ -218,6 +218,8 @@ KEY_NEXT_60_120 = "next_60_120"  # RS _120
 KEY_NEXT_120 = "next_120"        # RS _060 + _120
 KEY_AMOUNT = "amount"            # RADOLAN: mm in the analysis window
 KEY_PRECIPITATION_TYPE = "precipitation_type"  # HymecNG
+# The rain-events tracker's view, which it adds to each RV release.
+KEY_RAIN_EVENTS = "rain_events"
 # HymecNG: the type of the nearest precipitation within NEARBY_RADIUS_M,
 # read only when the entry tracks rain events (for the warnings'
 # expected_type). An estimate, never the measured type (radar/nearby.py).
