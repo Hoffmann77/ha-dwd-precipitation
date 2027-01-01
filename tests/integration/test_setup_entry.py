@@ -652,7 +652,7 @@ async def test_restored_dry_streak_is_corrected_for_rain_during_downtime(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-    anchor = _dry_streak_sensor(hass)._dry_since
+    anchor = _dry_streak_sensor(hass).extra_restore_state_data.dry_since
     assert anchor == (now if moved else restored)
 
 
@@ -699,10 +699,8 @@ async def test_restart_checks_the_rw_hours_the_dry_streak_did_not_watch(
     assert [c.args[0] for c in fetched] == [
         datetime(2025, 6, 1, h, 0, tzinfo=timezone.utc) for h in (12, 11, 10, 9)
     ]
-    sensor = _dry_streak_sensor(hass)
-    assert sensor._dry_since == restored.dry_since
-    assert sensor._watched_until == TS
-    assert sensor._gap_hours == []
+    stored = _dry_streak_sensor(hass).extra_restore_state_data
+    assert stored == DryStreakExtraData(restored.dry_since, watched_until=TS)
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()

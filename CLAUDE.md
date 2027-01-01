@@ -29,10 +29,10 @@ sensor.py             HA SensorEntity descriptors; sub_key picks each value
 binary_sensor.py      "Precipitation expected" (RV), on the same descriptions;
                       its forecast_5min series is always exposed, unlike the
                       sensors' diagnostics (blueprints read it).
-dry_streak.py         Pure "days without rain" logic: the persisted anchor
-                      payload + threshold/downtime-correction helpers and the
-                      unwatched RW hours of a gap, used by the
-                      TimespanWithoutPrecipitationSensor in sensor.py.
+dry_streak.py         DryStreak: the anchor, the gap hours and the order of
+                      their steps; plus the persisted payload and the pure
+                      helpers. The TimespanWithoutPrecipitationSensor in
+                      sensor.py only hands it readings, stores and shows it.
 hourly_history.py     HourlyHistory: the entry's RW hours (store, fill,
                       view) for the "Hourly precipitation history" sensor;
                       owned by the RW coordinator (see "Hourly history").
@@ -685,7 +685,7 @@ survive a switch. There is deliberately no fallback to the other product when
 the selected one fails: the entity follows its coordinator's availability.
 
 **Gaps** (ADR 0011). A reading without data cannot reset the streak, so the
-sensor keeps `watched_until`, the end of the newest hour the source reported.
+streak (`DryStreak`) keeps `watched_until`, the end of the newest hour the source reported.
 A new reading whose hour starts after it left time unwatched (no data for the
 cell, DWD failing, HA down: `watched_until` is restored with `dry_since`), and
 `unwatched_hours` lists the RW clock hours overlapping that stretch. They go

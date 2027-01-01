@@ -41,12 +41,9 @@ from .const import (
 )
 from .coordinator import BaseProductUpdateCoordinator, ProductMetadata
 from .dry_streak import (
+    DryStreak,
     DryStreakExtraData,
-    downtime_correction,
-    fresh_anchor,
     amount_reading,
-    release_reading,
-    unwatched_hours,
 )
 from .entity import (
     DwdCoordinatorEntity,
@@ -62,7 +59,6 @@ from .radar import rain_warning
 from .precipitation_total import (
     PrecipitationTotalExtraData,
     RunningTotal,
-    split_fetchable,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -808,20 +804,11 @@ class TimespanWithoutPrecipitationSensor(
 ):
     """Number of days since precipitation last reached the reset threshold.
 
-    Counts elapsed time since an anchor (``dry_since``). The anchor is re-set
-    whenever the past-hour total of the dry-streak source (RW or RS ``_000``,
-    see ``CONF_DRY_STREAK_SOURCE``) reaches the configurable threshold, and
-    stands otherwise, so the value grows continuously while it stays dry and
-    drops back to ~0 when it rains. The anchor is persisted across restarts and
-    corrected on startup against the RW/SF accumulation products to catch rain
-    during downtime.
-
-    A reading without data cannot reset the streak, so time the source did not
-    watch for more than its hour (no data for the location, DWD failing, Home
-    Assistant down) is checked against RW instead: once the source reports
-    again, the RW clock hours of the gap are fetched from OpenData in the
-    background, and one that reached the threshold resets the streak to its
-    end (see unwatched_hours).
+    Shows the time since a DryStreak's anchor (dry_streak.py), which grows
+    continuously while it stays dry and drops back to ~0 when it rains. The
+    sensor hands the streak the past-hour total of the dry-streak source (RW or
+    RS ``_000``, see ``CONF_DRY_STREAK_SOURCE``), and stores and restores it
+    with the entity's state.
 
     """
 
@@ -841,200 +828,33 @@ class TimespanWithoutPrecipitationSensor(
 
         """
         super().__init__(coordinator, DRY_STREAK_SENSOR)
-        self._dry_since: datetime | None = None
         # Where the source keeps its past-hour total (see _PAST_HOUR_KEY).
         self._sub_key = sub_key
         # The analyses that correct the anchor for rain during downtime:
         # RW's last clock hour and SF's last 24 h, whatever the source.
         self._hourly = hourly
         self._daily = daily
-        # The end of the newest hour the source reported, and the RW hours
-        # still to fetch for the time before it that it did not watch.
-        self._watched_until: datetime | None = None
-        self._gap_hours: list[datetime] = []
-        self._filling = False
+        self._streak = DryStreak(
+            coordinator.options.precipitation_reset_threshold,
+            hourly,
+            label=lambda: self.entity_id,
+            changed=lambda: self.async_write_ha_state(),
+        )
 
-    @property
-    def _threshold(self) -> float:
-        """Return the configured rain reset threshold in mm.
+    def _process(self) -> None:
+        """Hand the source's latest past-hour total to the streak.
 
-        A past-hour total at or above it resets the streak.
-
-        """
-        return self.coordinator.options.precipitation_reset_threshold
-
-    def _reading(self) -> tuple[Any, ProductMetadata | None]:
-        """Return the source's past-hour total and its metadata, unconverted.
-
-        Either part is None when the coordinator has nothing.
+        Dated by the end of its hour, the release time in its metadata.
 
         """
         cdata = self.coordinator.data
         if cdata is None:
-            return None, None
-
-        return cdata.data.get(self._sub_key), cdata.metadata.get(self._sub_key)
-
-    def _precip_now(self) -> float | None:
-        """Return the source's latest past-hour total (mm), or None.
-
-        None when the source has no value or holds NaN, so a missing reading
-        never resets the streak.
-
-        """
-        value, _ = self._reading()
-        if value is None:
-            return None
-
-        value = float(value)
-
-        return None if value != value else value  # drop NaN
-
-    def _reading_end(self) -> datetime | None:
-        """Return the end of the source's hour (its release time), or None."""
-        _, meta = self._reading()
-
-        return getattr(meta, "source_timestamp", None)  # UTC-aware
-
-    def _measurement_time(self) -> datetime:
-        """Return the end of the source's hour, falling back to utcnow().
-
-        A reset is dated to when the rain was measured (the release time of the
-        reading), not to when it was fetched, which can be about half an hour
-        later.
-
-        """
-        return self._reading_end() or dt_util.utcnow()
-
-    def _process(self) -> None:
-        """Reset the dry-since anchor if the latest hour reached the threshold.
-
-        Called on every coordinator update. The first reading also sets the
-        anchor when there is none yet. A new reading that leaves time unwatched
-        before its hour queues the RW hours of that gap and starts fetching
-        them; a reading without data counts as not watched.
-
-        """
-        precip = self._precip_now()
-        if precip is not None and self._watch(self._reading_end()):
-            self._start_gap_fill()
-
-        if precip is not None and precip >= self._threshold:
-            self._dry_since = self._measurement_time()  # it rained -> reset
-        elif self._dry_since is None:
-            self._dry_since = self._measurement_time()  # first observation
-
-    def _watch(self, end: datetime | None) -> bool:
-        """Record that the source watched the hour ending at ``end``.
-
-        Queues the RW hours of any stretch before that hour the streak did not
-        watch (see unwatched_hours). True if the reading is newer than any
-        before it, which is also when a failed gap fetch is retried: the
-        coordinator's own retries bring nothing new and retry nothing here.
-
-        """
-        if end is None or (
-            self._watched_until is not None and end <= self._watched_until
-        ):
-            return False
-
-        if self._watched_until is not None and self._hourly is not None:
-            gap = unwatched_hours(self._hourly.schedule.grid, self._watched_until, end)
-            self._gap_hours = sorted(set(self._gap_hours) | set(gap))
-        self._watched_until = end
-
-        return True
-
-    def _start_gap_fill(self) -> None:
-        """Give up on gap hours too old to fetch, and fetch those released.
-
-        RW hours OpenData no longer keeps are dropped and logged once; hours
-        not released yet wait for a later reading. The rest are fetched in a
-        background task, one round at a time.
-
-        """
-        rw = self._hourly
-        if rw is None or not self._gap_hours or self._filling:
             return
 
-        latest = rw.schedule.latest_due(dt_util.utcnow())
-        self._gap_hours, gone = split_fetchable(
-            rw.schedule.grid, self._gap_hours, latest, RW_KEPT
+        metadata = cdata.metadata.get(self._sub_key)
+        self._streak.on_reading(
+            cdata.data.get(self._sub_key), getattr(metadata, "source_timestamp", None)
         )
-        if gone:
-            _LOGGER.info(
-                "%s: the DWD RW hours from %s to %s, which the dry-streak "
-                "source did not cover, could not be checked for rain while DWD "
-                "still served them, so rain in them does not reset the streak",
-                self.entity_id,
-                gone[0].isoformat(),
-                gone[-1].isoformat(),
-            )
-
-        if not any(hour <= latest for hour in self._gap_hours):
-            return
-
-        self._filling = True
-        rw.config_entry.async_create_background_task(
-            self.hass,
-            self._async_fill_gap(rw, latest),
-            f"{self.entity_id} gap check",
-        )
-
-    async def _async_fill_gap(
-        self, rw: BaseProductUpdateCoordinator, latest: datetime
-    ) -> None:
-        """Fetch the released gap hours, newest first, and reset on rain.
-
-        An hour leaves the list once fetched, whether it reached the threshold,
-        stayed below it or held no data for the location. The first failed
-        fetch ends the round, so an RW outage costs one request per new
-        reading; the next new reading retries. Newest first, so an hour DWD
-        deleted a little early at the old end of the window cannot hold up
-        the rest. The state is written once per round, and only if the
-        anchor moved.
-
-        """
-        moved = False
-        try:
-            while todo := [hour for hour in self._gap_hours if hour <= latest]:
-                hour = todo[-1]
-                try:
-                    fetched = await rw.async_fetch_release(hour)
-                except Exception as err:  # noqa: BLE001 - retried next reading
-                    _LOGGER.debug(
-                        "%s: could not fetch RW %s to check a gap: %s",
-                        self.entity_id,
-                        hour.isoformat(),
-                        err,
-                    )
-                    break
-
-                if hour not in self._gap_hours:
-                    continue  # given up on while it was being fetched
-                self._gap_hours.remove(hour)
-                reading = release_reading(fetched)
-                # No data for the cell (None or NaN) cannot reset, like dry.
-                if reading.value is None or not reading.value >= self._threshold:
-                    continue
-
-                rain_end = reading.end or hour
-                if self._dry_since is None or rain_end > self._dry_since:
-                    _LOGGER.info(
-                        "%s: the dry-streak source did not cover the hour "
-                        "ending %s (no data for the location, or Home Assistant "
-                        "was down), and DWD's RW analysis shows %.1f mm in it; "
-                        "the streak now counts from then",
-                        self.entity_id,
-                        rain_end.isoformat(),
-                        reading.value,
-                    )
-                    self._dry_since = rain_end
-                    moved = True
-        finally:
-            self._filling = False
-            if moved:
-                self.async_write_ha_state()
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -1071,29 +891,14 @@ class TimespanWithoutPrecipitationSensor(
         await super().async_added_to_hass()
 
         if (restored := await self.async_get_last_extra_data()) is not None:
-            data = DryStreakExtraData.from_dict(restored.as_dict())
-            self._dry_since = data.dry_since
-            self._watched_until = data.watched_until
-            self._gap_hours = data.gap_hours
+            self._streak.restore(DryStreakExtraData.from_dict(restored.as_dict()))
 
-        now = dt_util.utcnow()
-        rw = amount_reading(self._hourly)
-        sf = amount_reading(self._daily)
-
-        if self._dry_since is not None:
-            # Clamp a stale restored anchor forward if RW/SF show recent rain.
-            correction = downtime_correction(self._threshold, rw, sf, now)
-            if correction is not None and correction > self._dry_since:
-                self._dry_since = correction
-        else:
-            # Fresh install: establish the oldest provable dry time.
-            self._dry_since = fresh_anchor(self._threshold, rw, sf, now)
-
-        # coordinator.data is already populated by the first refresh; catch up
+        self._streak.start(amount_reading(self._hourly), amount_reading(self._daily))
+        # The first refresh has usually fetched a reading already; catch up
         # once. Time since the restored watched_until is a gap like any other.
         self._process()
         # Resume a gap check a restart interrupted, even with no new reading.
-        self._start_gap_fill()
+        self._streak.start_gap_fill()
 
     @property
     def extra_restore_state_data(self) -> DryStreakExtraData:
@@ -1102,11 +907,14 @@ class TimespanWithoutPrecipitationSensor(
         Home Assistant stores it and hands it back at the next start.
 
         """
-        return DryStreakExtraData(
-            dry_since=self._dry_since,
-            watched_until=self._watched_until,
-            gap_hours=list(self._gap_hours),
-        )
+        return self._streak.as_stored()
+
+    def _dry_seconds(self) -> float | None:
+        """Return how long it has been dry, never negative; None without an anchor."""
+        if self._streak.dry_since is None:
+            return None
+
+        return max((dt_util.utcnow() - self._streak.dry_since).total_seconds(), 0.0)
 
     @property
     def native_value(self) -> float | None:
@@ -1116,12 +924,9 @@ class TimespanWithoutPrecipitationSensor(
         0 at a reset; None until there is an anchor.
 
         """
-        if self._dry_since is None:
-            return None
+        seconds = self._dry_seconds()
 
-        seconds = max((dt_util.utcnow() - self._dry_since).total_seconds(), 0.0)
-
-        return round(seconds / 86400, 4)
+        return None if seconds is None else round(seconds / 86400, 4)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -1131,12 +936,11 @@ class TimespanWithoutPrecipitationSensor(
         an anchor; ``dry_since`` is the anchor itself.
 
         """
-        if self._dry_since is None:
+        seconds = self._dry_seconds()
+        if seconds is None:
             return {"hours_without_precipitation": None}
-
-        seconds = max((dt_util.utcnow() - self._dry_since).total_seconds(), 0.0)
 
         return {
             "hours_without_precipitation": round(seconds / 3600, 2),
-            "dry_since": self._dry_since.isoformat(),
+            "dry_since": iso(self._streak.dry_since),
         }
