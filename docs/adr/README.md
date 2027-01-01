@@ -25,3 +25,4 @@ one. Releases are named by their version (`2026.11.0`).
 | [0013](0013-rain-warnings-as-subentries.md) | Rain warnings are subentries that filter the rain-events view | 2026.11.0 |
 | [0014](0014-rain-history-is-kept-not-fetched.md) | Rain history is kept from what is read, and filled only from what DWD still serves | 2026.12.0 |
 | [0015](0015-a-missing-file-does-not-hold-up-a-backlog.md) | Missed releases share one backlog, and a missing file does not hold up the rest | 2027.1.0 |
+| [0016](0016-setup-waits-8-seconds-for-the-first-downloads.md) | Setup waits at most 8 seconds for the first downloads | 2027.1.0 |

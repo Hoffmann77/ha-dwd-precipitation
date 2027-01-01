@@ -227,6 +227,39 @@ def test_start_of_a_new_install_proves_the_oldest_dry_time():
     assert streak.dry_since == day_ago
 
 
+def test_an_analysis_that_arrives_late_still_proves_a_new_installs_start():
+    """SF's first download can outlast setup; the streak must not start at 0."""
+    streak = _Streak(dry_since=None, watched_until=None)
+    day_ago = BACK - timedelta(hours=24)
+    hour = Reading(0.0, BACK - timedelta(hours=1), BACK)
+    streak.start(NO_READING, NO_READING)
+    streak.on_reading(0.0, BACK)
+
+    assert streak.prove_start(hour, NO_READING)
+    assert streak.dry_since == hour.start
+    assert streak.prove_start(hour, Reading(0.3, day_ago, BACK))
+    assert streak.dry_since == day_ago
+    # Later releases prove nothing older, and a wet day proves nothing.
+    later = timedelta(hours=1)
+    assert not streak.prove_start(hour, Reading(0.3, day_ago + later, BACK + later))
+    assert not streak.prove_start(NO_READING, Reading(9.0, day_ago, BACK))
+    assert streak.dry_since == day_ago
+
+
+def test_a_late_analysis_never_undoes_rain_or_a_restored_streak():
+    day = Reading(0.3, LONG_AGO - timedelta(days=1), LONG_AGO)
+    new = _Streak(dry_since=None, watched_until=None)
+    new.start(NO_READING, NO_READING)
+    new.on_reading(2.0, BACK)  # the source saw rain, whatever SF says
+    assert not new.prove_start(NO_READING, day)
+    assert new.dry_since == BACK
+
+    restored = _Streak()
+    restored.start(NO_READING, NO_READING)
+    assert not restored.prove_start(NO_READING, day)
+    assert restored.dry_since == LONG_AGO
+
+
 # --- gaps in the source ---
 
 

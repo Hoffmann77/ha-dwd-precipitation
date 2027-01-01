@@ -104,6 +104,10 @@ veröffentlicht, ist der Normalfall.
   [ADR 0007](/development/adr/0007-staleness-deadline-on-the-overdue-release).
 - **Ein ausgefallenes Produkt legt den Konfigurationseintrag nicht lahm.**
   Die Einrichtung scheitert nur, wenn jedes Produkt scheitert.
+- **Ein langsamer Download hält den Start nicht auf.** Die Einrichtung wartet
+  höchstens 8 Sekunden auf die ersten Downloads; was dann noch läuft, geht im
+  Hintergrund weiter und wird veröffentlicht, sobald es fertig ist
+  ([ADR 0016](/development/adr/0016-setup-waits-8-seconds-for-the-first-downloads)).
 - **Eine Zelle ohne Daten wird beim Wechsel protokolliert.** Fällt ein Radar
   aus dem Komposit des DWD heraus, gelingt jeder Abruf weiterhin, aber die
   Zelle ist leer; der Coordinator protokolliert eine Warnung, wenn die Daten

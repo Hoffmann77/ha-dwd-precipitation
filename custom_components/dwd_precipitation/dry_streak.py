@@ -232,6 +232,9 @@ class DryStreak:
         self._rw = rw
         self._label = label
         self.dry_since: datetime | None = None
+        # Whether the anchor is a new install's starting point, which RW or SF
+        # may still prove to be earlier; False once it rained, or if restored.
+        self.provisional = False
         # The end of the newest hour the source reported, and the RW hours
         # still to fetch for the time before it that it did not watch.
         self.watched_until: datetime | None = None
@@ -266,16 +269,40 @@ class DryStreak:
 
         ``rw`` and ``sf`` are RW's last hour and SF's last 24 hours. They move
         a restored anchor forward if it rained meanwhile; on a fresh install
-        they set the oldest dry time they can prove.
+        they set the oldest dry time they can prove. Either may be NO_READING
+        because its first download is still running. A restored anchor does not
+        need them: the gap check covers the downtime hour by hour. A new
+        install does, see prove_start.
 
         """
         now = dt_util.utcnow()
         if self.dry_since is None:
             self.dry_since = fresh_anchor(self._threshold, rw, sf, now)
+            self.provisional = True
             return
         correction = downtime_correction(self._threshold, rw, sf, now)
         if correction is not None and correction > self.dry_since:
             self.dry_since = correction
+
+    def prove_start(self, rw: Reading, sf: Reading) -> bool:
+        """Move a new install's start back to what RW or SF prove; return if moved.
+
+        For one that arrived only after start(). Nothing moves once it rained
+        since the install, or for a streak that was restored.
+
+        """
+        if not self.provisional or self.dry_since is None:
+            return False
+        proven = fresh_anchor(self._threshold, rw, sf, self.dry_since)
+        if proven >= self.dry_since:
+            return False
+        self.dry_since = proven
+        return True
+
+    def _rained(self, end: datetime) -> None:
+        """Restart the streak at ``end``, the end of an hour that was wet."""
+        self.dry_since = end
+        self.provisional = False
 
     def on_reading(self, value: Any, end: datetime | None) -> None:
         """Process the source's latest reading: ``value`` mm in the hour to ``end``.
@@ -295,7 +322,9 @@ class DryStreak:
         if self._watch(end):
             self.start_gap_fill()
 
-        if mm >= self._threshold or self.dry_since is None:
+        if mm >= self._threshold:
+            self._rained(end or dt_util.utcnow())
+        elif self.dry_since is None:
             self.dry_since = end or dt_util.utcnow()
 
     def _watch(self, end: datetime | None) -> bool:
@@ -358,4 +387,4 @@ class DryStreak:
             rain_end.isoformat(),
             reading.value,
         )
-        self.dry_since = rain_end
+        self._rained(rain_end)

@@ -90,6 +90,10 @@ Fetches fail routinely: DWD publishing a few minutes late is the normal case.
   [ADR 0007](/development/adr/0007-staleness-deadline-on-the-overdue-release).
 - **One failing product does not take the entry down.** Setup only fails if
   every product fails.
+- **A slow download does not hold up the startup.** Setup waits at most
+  8 seconds for the first downloads; what is still running goes on in the
+  background and publishes when done
+  ([ADR 0016](/development/adr/0016-setup-waits-8-seconds-for-the-first-downloads)).
 - **A cell without data is logged on the change.** When a radar drops out of
   DWD's composite, every fetch still succeeds but the cell is empty; the
   coordinator logs one warning when data goes (naming the missing radars) and

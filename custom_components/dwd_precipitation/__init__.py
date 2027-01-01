@@ -53,6 +53,12 @@ _LOGGER = logging.getLogger(__name__)
 # covers one of them retrying after a 404. RADOLAN files are ~30 KB.
 SHARED_DOWNLOAD_TTL = timedelta(minutes=5)
 
+# How long setup waits for the first download of every product. Home Assistant's
+# startup waits for setup, so this is the most DWD can hold it up. Enough for
+# a normal connection, where every sensor then starts with a value, and below
+# the 10 s at which Home Assistant warns that an integration is slow (ADR 0016).
+FIRST_REFRESH_WAIT = timedelta(seconds=8)
+
 type DwdConfigEntry = ConfigEntry[DwdRuntimeData]
 
 
@@ -77,15 +83,21 @@ def _product[P: BaseProductUpdateCoordinator](
     return cast(P, coordinators[cls.PRODUCT_KEY])
 
 
+def _labels(coordinators: list[BaseProductUpdateCoordinator]) -> str:
+    """Return the products' names for a log message."""
+    return ", ".join(sorted(c.PRODUCT_LABEL or c.PRODUCT_KEY for c in coordinators))
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: DwdConfigEntry) -> bool:
     """Set up DWD Precipitation from a config entry.
 
     Builds one coordinator per DWD product the entry's options need, fetches
     every product once in parallel, and registers each product's release
-    schedule, so later fetches happen when DWD publishes. The entry fails to
-    load (ConfigEntryNotReady, which Home Assistant retries) only if no product
-    could be fetched at all; a single failing product just leaves its own
-    sensors unavailable while it keeps retrying. Finally the sensor and binary
+    schedule, so later fetches happen when DWD publishes. A download that takes
+    longer than FIRST_REFRESH_WAIT goes on in the background. The entry fails
+    to load (ConfigEntryNotReady, which Home Assistant retries) only if no
+    product could be fetched at all; a single failing product just leaves its
+    own sensors unavailable while it keeps retrying. Finally the sensor and binary
     sensor platforms are set up on the coordinators, with the two entities of
     every rain-warning subentry.
 
@@ -129,14 +141,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: DwdConfigEntry) -> bool:
     # whole entry — each failed coordinator keeps its own fast-poll retry ramp
     # running and its entities simply start out unavailable. Only a clean sweep
     # of failures means the entry itself is not ready.
-    await asyncio.gather(
-        *(coordinator.async_refresh() for coordinator in product_coordinators)
+    #
+    # A slow download must not hold up Home Assistant's startup, so the wait is
+    # limited. What is still running then is not cancelled: it goes on as a task
+    # of the entry, and its entities get their values when it is done, like with
+    # any later release.
+    refreshes = {
+        entry.async_create_background_task(
+            hass, coordinator.async_refresh(), f"{coordinator.name} first refresh"
+        ): coordinator
+        for coordinator in product_coordinators
+    }
+    _, running = await asyncio.wait(
+        refreshes, timeout=FIRST_REFRESH_WAIT.total_seconds()
     )
+    late = [refreshes[task] for task in running]
+
+    if late:
+        _LOGGER.info(
+            "Started while still downloading the DWD %s product(s), so that "
+            "Home Assistant's startup does not wait for them. Their sensors "
+            "show values as soon as the download is done",
+            _labels(late),
+        )
 
     failed = [
-        c.PRODUCT_LABEL or c.PRODUCT_KEY
-        for c in product_coordinators
-        if not c.last_update_success
+        c for c in product_coordinators if c not in late and not c.last_update_success
     ]
 
     if len(failed) == len(product_coordinators):
@@ -152,7 +182,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DwdConfigEntry) -> bool:
             "them just now. Every other product is working, and the missing "
             "ones are retried automatically in the background; no action is "
             "needed unless their sensors stay unavailable",
-            ", ".join(sorted(failed)),
+            _labels(failed),
         )
 
     for coordinator in product_coordinators:

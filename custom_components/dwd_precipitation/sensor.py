@@ -893,11 +893,27 @@ class TimespanWithoutPrecipitationSensor(
             self._streak.restore(DryStreakExtraData.from_dict(restored.as_dict()))
 
         self._streak.start(amount_reading(self._hourly), amount_reading(self._daily))
+        if self._streak.provisional:
+            # A new install's start rests on RW and SF. One whose first
+            # download outlasted setup still counts when it arrives.
+            for analysis in (self._hourly, self._daily):
+                if analysis is not None and analysis.data is None:
+                    self.async_on_remove(
+                        analysis.async_add_listener(self._on_late_analysis)
+                    )
         # The first refresh has usually fetched a reading already; catch up
         # once. Time since the restored watched_until is a gap like any other.
         self._process()
         # Resume a gap check a restart interrupted, even with no new reading.
         self._streak.start_gap_fill()
+
+    @callback
+    def _on_late_analysis(self) -> None:
+        """Let RW or SF, arrived after setup, prove a longer dry time."""
+        if self._streak.prove_start(
+            amount_reading(self._hourly), amount_reading(self._daily)
+        ):
+            self.async_write_ha_state()
 
     @property
     def extra_restore_state_data(self) -> DryStreakExtraData:

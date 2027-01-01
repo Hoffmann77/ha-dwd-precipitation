@@ -221,6 +221,13 @@ that from turning into noise:
   refreshes all products concurrently and raises `ConfigEntryNotReady` only if
   *every* one fails. A single dead product (DWD retiring one, say) leaves its
   own entities unavailable and logs a warning, while the rest keep working.
+- **A slow download must not hold up HA's startup** (ADR 0016). HA waits for
+  setup, so the first refreshes run as background tasks of the entry and setup
+  waits for them `FIRST_REFRESH_WAIT` (8 s) at most, with `asyncio.wait`: what
+  is still running (usually RV) is not cancelled, and publishes like any later
+  release. So nothing may assume that a coordinator has data once the entities
+  are added: `data` and `curr_release` can be `None` then, as they always could
+  for a failed product. There is deliberately no option for it.
 - **A cell without data is logged on the change, not per release.** A radar
   dropping out of DWD's composite turns the location's cell into nodata while
   every fetch still succeeds, so nothing above would log it. Each product names
@@ -727,6 +734,12 @@ coordinator's own retries never refetch. Hours not released yet wait for a
 later reading. RW for both sources: for `rw` it is the same family the source
 reads (the :00 run of `rw_10min`). SF is not used for gaps: a 24 h total
 against an hourly threshold can only place rain to within a day.
+
+**Startup.** A restored anchor is moved forward by RW's last hour and SF's last
+24 hours (`start`), a new install's anchor is the oldest dry time the two prove.
+Either may still be downloading then. A restored streak does not need them,
+since its downtime is a gap; a new one stays `provisional` and moves back when
+they arrive (`prove_start`), until it rains.
 
 The default is `rw`, but **existing installs keep `rs`**. The config entry is at
 version 1.2: `async_migrate_entry` writes `dry_streak_source: "rs"` into every
