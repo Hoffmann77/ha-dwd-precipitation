@@ -5,7 +5,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
 import numpy as np
+from multidict import CIMultiDict, CIMultiDictProxy
+from yarl import URL
 
 from custom_components.dwd_precipitation import products
 from custom_components.dwd_precipitation.const import KEY_AMOUNT
@@ -19,6 +22,15 @@ from custom_components.dwd_precipitation.release_schedule import ReleaseSchedule
 from custom_components.dwd_precipitation.utils import AsyncResponse
 
 from tests.factories.radvor import make_radvor_tar
+
+
+def http_error(status: int) -> aiohttp.ClientResponseError:
+    """What async_get raises for an HTTP error status (404: DWD has no such file)."""
+    info = aiohttp.RequestInfo(URL("https://opendata.dwd.de/"), "GET", CIMultiDictProxy(CIMultiDict()))
+    return aiohttp.ClientResponseError(info, (), status=status)
+
+
+DWD_DOWN = aiohttp.ClientConnectionError("DWD down")
 
 
 class FakeSource:

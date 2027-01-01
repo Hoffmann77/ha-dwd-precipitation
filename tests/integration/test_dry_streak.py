@@ -30,7 +30,7 @@ from custom_components.dwd_precipitation.dry_streak import (
 from custom_components.dwd_precipitation.products import RadolanRW
 from custom_components.dwd_precipitation.release_grid import ReleaseGrid
 
-from .product_helpers import FakeSource
+from .product_helpers import DWD_DOWN, FakeSource, http_error
 
 UTC = timezone.utc
 
@@ -274,7 +274,6 @@ async def test_dry_or_missing_rw_leaves_the_anchor(value):
 
     # Done either way: an hour without data for the cell is not refetched.
     assert streak.as_stored() == DryStreakExtraData(LONG_AGO, BACK, [])
-    assert streak.writes == 0
 
 
 @pytest.mark.asyncio
@@ -287,8 +286,8 @@ async def test_rw_never_moves_the_anchor_back():
 
 
 @pytest.mark.asyncio
-async def test_failed_fetch_ends_the_round_and_waits_for_a_new_reading():
-    streak = _Streak({GAP_HOURS[-2]: OSError("DWD down")})
+async def test_an_outage_ends_the_round_and_waits_for_a_new_reading():
+    streak = _Streak({GAP_HOURS[-2]: DWD_DOWN})
     streak.on_reading(0.0, BACK)
     await streak.rw.run()
 
@@ -326,14 +325,13 @@ async def test_unreleased_rw_hour_waits_for_a_later_reading(freezer):
 
 
 @pytest.mark.asyncio
-async def test_hour_gone_at_the_old_end_does_not_hold_up_the_rest():
-    """DWD may delete the oldest hour minutes before the window moves on."""
-    streak = _Streak({GAP_HOURS[0]: OSError("404"), GAP_HOURS[1]: 2.0})
+async def test_an_hour_dwd_does_not_have_does_not_hide_rain_before_it():
+    streak = _Streak({GAP_HOURS[3]: http_error(404), GAP_HOURS[1]: 2.0})
     streak.on_reading(0.0, BACK)
     await streak.rw.run()
 
     assert streak.dry_since == GAP_HOURS[1]
-    assert streak.as_stored().gap_hours == GAP_HOURS[:1]
+    assert streak.as_stored().gap_hours == [GAP_HOURS[3]]
 
 
 def test_only_one_gap_check_runs_at_a_time():

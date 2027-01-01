@@ -12,7 +12,6 @@ from zoneinfo import ZoneInfo
 import pytest
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
-from homeassistant.util import dt as dt_util
 from pytest import approx
 from pytest_homeassistant.common import (
     mock_restore_cache_with_extra_data,
@@ -26,7 +25,6 @@ from custom_components.dwd_precipitation.precipitation_total import (
     counted_on_grid,
     countable,
     missed_releases,
-    split_fetchable,
 )
 from custom_components.dwd_precipitation.products import (
     RadolanRW,
@@ -38,7 +36,7 @@ from custom_components.dwd_precipitation.sensor import (
     PrecipitationTotalSensor,
 )
 
-from .product_helpers import FakeSource
+from .product_helpers import DWD_DOWN, FakeSource, http_error
 from .test_setup_entry import WORKING_PRODUCTS, _patched_products
 
 UTC = timezone.utc
@@ -83,34 +81,6 @@ def test_extra_data_roundtrip():
         pending=[datetime(2026, 7, 3, h, 0, tzinfo=UTC) for h in (8, 9)],
     )
     assert PrecipitationTotalExtraData.from_dict(pending.as_dict()) == pending
-
-
-def test_split_fetchable_gives_up_beyond_the_backfill_window():
-    """The 48 releases before the current one are kept, anything older dropped."""
-    current = datetime(2026, 7, 3, 12, 0, tzinfo=UTC)
-    oldest_kept = current - timedelta(hours=48)
-    too_old = current - timedelta(hours=49)
-    recent = current - timedelta(hours=1)
-
-    keep, drop = split_fetchable(
-        RW_GRID, [recent, too_old, oldest_kept, recent], current, 48
-    )
-    assert keep == [oldest_kept, recent]
-    assert drop == [too_old]
-
-
-def test_split_fetchable_counts_local_days_across_dst():
-    """sf_2350's window is one release even when that day has 25 hours."""
-    current = dt_util.as_utc(datetime(2026, 10, 25, 23, 50, tzinfo=BERLIN))
-    day_before = dt_util.as_utc(datetime(2026, 10, 24, 23, 50, tzinfo=BERLIN))
-    two_days = dt_util.as_utc(datetime(2026, 10, 23, 23, 50, tzinfo=BERLIN))
-    assert current - day_before == timedelta(hours=25)
-
-    keep, drop = split_fetchable(
-        SF_2350_GRID, [day_before, two_days], current, SF_DESC.max_backfill
-    )
-    assert keep == [day_before]
-    assert drop == [two_days]
 
 
 def test_backfill_windows_are_what_opendata_keeps():
@@ -302,7 +272,7 @@ async def test_a_failed_release_stays_pending_until_the_next_release():
     """A failed fetch is not lost, and is stored so a restart keeps it too."""
     missed = [RELEASE - 2 * HOUR, RELEASE - HOUR]
     total = _Total(total=10.0, last=RELEASE, pending=missed)
-    total.source.amounts = {missed[0]: OSError("not there yet"), missed[1]: 1.5}
+    total.source.amounts = {missed[0]: DWD_DOWN, missed[1]: 1.5}
 
     total.start_backfill()  # what a restart does
     await total.source.run()
@@ -317,6 +287,20 @@ async def test_a_failed_release_stays_pending_until_the_next_release():
 
 
 @pytest.mark.asyncio
+async def test_an_hour_dwd_never_published_costs_only_itself():
+    """Every other missed hour still reaches the total, older ones included."""
+    missed = [RELEASE - k * HOUR for k in (3, 2, 1)]
+    total = _Total(total=10.0, last=RELEASE, pending=missed)
+    total.source.amounts = {missed[1]: http_error(404)}
+
+    total.start_backfill()
+    await total.source.run()
+
+    assert total.total == approx(12.0)
+    assert total.as_stored().pending == [missed[1]]
+
+
+@pytest.mark.asyncio
 async def test_release_without_data_leaves_the_list_and_adds_nothing():
     """A file DWD serves without data for the cell is done, not retried."""
     total = _Total(total=10.0, last=RELEASE, pending=[RELEASE - HOUR])
@@ -327,7 +311,6 @@ async def test_release_without_data_leaves_the_list_and_adds_nothing():
 
     assert total.total == approx(10.0)
     assert total.as_stored().pending == []
-    assert total.writes == 0
 
 
 def test_only_one_backfill_runs_at_a_time():
@@ -451,9 +434,9 @@ async def test_restore_without_a_total_starts_over(make_entry, hass: HomeAssista
     ("restored_release", "backfilled"),
     [
         # Restored at 08:00, back up when 11:00 is the latest.
-        (datetime(2026, 7, 3, 8, 0, tzinfo=UTC), (9, 10)),
+        (datetime(2026, 7, 3, 8, 0, tzinfo=UTC), (10, 9)),
         # Restored from the old HH:50 grid: 08:00 overlaps 07:50 and is skipped.
-        (datetime(2026, 7, 3, 7, 50, tzinfo=UTC), (9, 10)),
+        (datetime(2026, 7, 3, 7, 50, tzinfo=UTC), (10, 9)),
     ],
     ids=["on_grid", "from_hh50_grid"],
 )

@@ -76,7 +76,8 @@ hat, setzt den Zähler auf das Ende dieser Stunde zurück. Dieselbe Prüfung
 deckt die Zeit ab, in der Home Assistant nicht lief, und die Zeit, in der der
 DWD nicht veröffentlicht hat.
 
-Die Stunden werden im Hintergrund abgerufen, die neueste zuerst. Der DWD hält
-sie zwei Tage vor, eine ältere Lücke wird also nicht geprüft. Die Begründung
-steht in
+Die Stunden werden im Hintergrund abgerufen, die neueste zuerst. Eine Stunde,
+die der DWD nie veröffentlicht hat, bleibt außen vor, ohne die anderen
+aufzuhalten. Der DWD hält die Dateien zwei Tage vor, eine ältere Lücke wird
+also nicht geprüft. Die Begründung steht in
 [ADR 0011](/development/adr/0011-dry-streak-gaps-checked-against-rw).

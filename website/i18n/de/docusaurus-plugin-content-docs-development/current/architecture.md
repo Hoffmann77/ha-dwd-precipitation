@@ -18,7 +18,8 @@ dahinter.
 | `products.py` | Eine Coordinator-Unterklasse pro DWD-Produkt: URL, Abruf, Parsen, Gitterzellen-Suche |
 | `entity.py` | `DwdCoordinatorEntity`, die Basis jeder Entität: Unique ID, Gerät, Verfügbarkeit, der Beschreibungsmechanismus |
 | `sensor.py`, `binary_sensor.py` | Die Entitätsbeschreibungen und die besonderen Sensoren (Summen, Trockenzähler, Regenereignisse, Regenwarnungen) |
-| `dry_streak.py`, `precipitation_total.py` | Reine Logik des Trockenzählers und der laufenden Summen |
+| `dry_streak.py`, `precipitation_total.py` | `DryStreak` und `RunningTotal`: was die beiden Sensoren zwischen Veröffentlichungen behalten, und die Reihenfolge ihrer Schritte |
+| `release_backlog.py` | `ReleaseBacklog`: die verpassten Veröffentlichungen, die eine Funktion noch braucht, und die Runden im Hintergrund, die sie abrufen |
 | `rain_events_tracker.py` | Die Regenereignisse eines Konfigurationseintrags in Home Assistant: Speicher, Nachfüllen im Hintergrund, Speicherstrategie |
 | `release_grid.py` | `ReleaseGrid`: die Veröffentlichungstermine eines Produkts auf seiner eigenen Uhr |
 | `release_schedule.py` | `ReleaseSchedule`: das Raster plus Verzögerung und Karenzzeit: welche Veröffentlichung fällig ist, wann sie abgerufen wird, wann ein Wert zu alt ist |
@@ -138,7 +139,11 @@ solcher Rückfälle.
 - **Laufende Summen** hängen an der Veröffentlichung, nie an einer Änderung
   des Werts, und holen verpasste Veröffentlichungen aus einer gespeicherten
   Liste offener Einträge nach
-  ([ADR 0005](/development/adr/0005-running-totals)).
+  ([ADR 0005](/development/adr/0005-running-totals)). Die Summen, der
+  Trockenzähler und der stündliche Verlauf rufen Verpasstes über denselben
+  `ReleaseBacklog` ab: Eine Datei, die der DWD nicht hat, wird übersprungen,
+  ein Ausfall beendet die Runde
+  ([ADR 0015](/development/adr/0015-a-missing-file-does-not-hold-up-a-backlog)).
 - **Zeitraum ohne Niederschlag** bindet sich an den Coordinator der gewählten
   Quelle; RW wird aus seinen 10-Minuten-Läufen gezählt
   ([ADR 0003](/development/adr/0003-rw-10-minute-runs-only-for-the-dry-streak)),

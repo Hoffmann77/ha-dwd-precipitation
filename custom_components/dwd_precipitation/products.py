@@ -1007,7 +1007,7 @@ class RadolanRW(RadolanProduct):
             self.history = HourlyHistory(
                 hass,
                 entry,
-                self.schedule.grid,
+                self,
                 options.hourly_history_hours,
                 self._async_fetch_hour if options.hourly_history_fetch else None,
             )

@@ -19,12 +19,12 @@ from homeassistant.helpers.restore_state import ExtraStoredData
 from homeassistant.util import dt as dt_util
 
 from .const import KEY_AMOUNT, RW_KEPT
-from .precipitation_total import split_fetchable
+from .release_backlog import ReleaseBacklog
 from .release_grid import ReleaseGrid
 from .radar.isotime import iso, parse_utc
 
 if TYPE_CHECKING:
-    from .coordinator import BaseProductUpdateCoordinator
+    from .coordinator import BaseProductUpdateCoordinator, CoordinatorData
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -224,33 +224,41 @@ class DryStreak:
         ``rw`` is the product the gaps are checked against, whatever the source
         is: its schedule, its fetch of a past release and its background tasks
         are used (None: gaps are only recorded). ``label`` names the sensor in
-        the log, and ``changed`` is called after a background round that moved
-        the anchor.
+        the log, and ``changed`` is called after a background round that
+        checked an hour.
 
         """
         self._threshold = threshold
         self._rw = rw
         self._label = label
-        self._changed = changed
         self.dry_since: datetime | None = None
         # The end of the newest hour the source reported, and the RW hours
         # still to fetch for the time before it that it did not watch.
         self.watched_until: datetime | None = None
-        self.gap_hours: list[datetime] = []
-        self._filling = False
+        self._gap: ReleaseBacklog[CoordinatorData] | None = None
+        if rw is not None:
+            self._gap = ReleaseBacklog(
+                rw,
+                RW_KEPT,
+                fetch=rw.async_fetch_release,
+                take=self._check_hour,
+                finished=lambda done: changed() if done.fetched else None,
+                name=lambda: f"{label()} gap check",
+            )
 
     def restore(self, stored: DryStreakExtraData) -> None:
         """Adopt the anchor, and how far the streak had watched, from storage."""
         self.dry_since = stored.dry_since
         self.watched_until = stored.watched_until
-        self.gap_hours = list(stored.gap_hours)
+        if self._gap is not None:
+            self._gap.add(stored.gap_hours)
 
     def as_stored(self) -> DryStreakExtraData:
         """Return the anchor and the open gap to persist across restarts."""
         return DryStreakExtraData(
             dry_since=self.dry_since,
             watched_until=self.watched_until,
-            gap_hours=list(self.gap_hours),
+            gap_hours=[] if self._gap is None else list(self._gap.releases),
         )
 
     def start(self, rw: Reading, sf: Reading) -> None:
@@ -302,30 +310,22 @@ class DryStreak:
         if end is None or (self.watched_until is not None and end <= self.watched_until):
             return False
 
-        if self.watched_until is not None and self._rw is not None:
-            gap = unwatched_hours(self._rw.schedule.grid, self.watched_until, end)
-            self.gap_hours = sorted(set(self.gap_hours) | set(gap))
+        if self.watched_until is not None and self._rw is not None and self._gap is not None:
+            self._gap.add(unwatched_hours(self._rw.schedule.grid, self.watched_until, end))
         self.watched_until = end
 
         return True
 
     def start_gap_fill(self) -> None:
-        """Give up on gap hours too old to fetch, and fetch those released.
+        """Fetch the released gap hours in the background; log those too old for it.
 
-        RW hours OpenData no longer keeps are dropped and logged once; hours
-        not released yet wait for a later reading. The rest are fetched in a
-        background task, one round at a time.
+        Hours RW has not released yet wait for a later reading.
 
         """
-        rw = self._rw
-        if rw is None or not self.gap_hours or self._filling:
+        if self._rw is None or self._gap is None:
             return
 
-        latest = rw.schedule.latest_due(dt_util.utcnow())
-        self.gap_hours, gone = split_fetchable(
-            rw.schedule.grid, self.gap_hours, latest, RW_KEPT
-        )
-        if gone:
+        if gone := self._gap.start(self._rw.schedule.latest_due(dt_util.utcnow())):
             _LOGGER.info(
                 "%s: the DWD RW hours from %s to %s, which the dry-streak "
                 "source did not cover, could not be checked for rain while DWD "
@@ -335,65 +335,27 @@ class DryStreak:
                 gone[-1].isoformat(),
             )
 
-        if not any(hour <= latest for hour in self.gap_hours):
-            return
+    def _check_hour(self, hour: datetime, fetched: CoordinatorData) -> None:
+        """Reset the streak if the gap hour ending ``hour`` reached the threshold.
 
-        self._filling = True
-        rw.async_run_in_background(
-            self._async_fill_gap(rw, latest), f"{self._label()} gap check"
-        )
-
-    async def _async_fill_gap(
-        self, rw: BaseProductUpdateCoordinator, latest: datetime
-    ) -> None:
-        """Fetch the released gap hours, newest first, and reset on rain.
-
-        An hour leaves the list once fetched, whether it reached the threshold,
-        stayed below it or held no data for the location. The first failed
-        fetch ends the round, so an RW outage costs one request per new
-        reading; the next new reading retries. Newest first, so an hour DWD
-        deleted a little early at the old end of the window cannot hold up
-        the rest. The state is written once per round, and only if the
-        anchor moved.
+        To the hour's end, and only forward. An hour without data for the cell
+        (None or NaN) cannot reset, like a dry one.
 
         """
-        moved = False
-        try:
-            while todo := [hour for hour in self.gap_hours if hour <= latest]:
-                hour = todo[-1]
-                try:
-                    fetched = await rw.async_fetch_release(hour)
-                except Exception as err:  # noqa: BLE001 - retried next reading
-                    _LOGGER.debug(
-                        "%s: could not fetch RW %s to check a gap: %s",
-                        self._label(),
-                        hour.isoformat(),
-                        err,
-                    )
-                    break
+        reading = release_reading(fetched)
+        if reading.value is None or not reading.value >= self._threshold:
+            return
 
-                if hour not in self.gap_hours:
-                    continue  # given up on while it was being fetched
-                self.gap_hours.remove(hour)
-                reading = release_reading(fetched)
-                # No data for the cell (None or NaN) cannot reset, like dry.
-                if reading.value is None or not reading.value >= self._threshold:
-                    continue
+        rain_end = reading.end or hour
+        if self.dry_since is not None and rain_end <= self.dry_since:
+            return
 
-                rain_end = reading.end or hour
-                if self.dry_since is None or rain_end > self.dry_since:
-                    _LOGGER.info(
-                        "%s: the dry-streak source did not cover the hour "
-                        "ending %s (no data for the location, or Home Assistant "
-                        "was down), and DWD's RW analysis shows %.1f mm in it; "
-                        "the streak now counts from then",
-                        self._label(),
-                        rain_end.isoformat(),
-                        reading.value,
-                    )
-                    self.dry_since = rain_end
-                    moved = True
-        finally:
-            self._filling = False
-            if moved:
-                self._changed()
+        _LOGGER.info(
+            "%s: the dry-streak source did not cover the hour ending %s (no "
+            "data for the location, or Home Assistant was down), and DWD's RW "
+            "analysis shows %.1f mm in it; the streak now counts from then",
+            self._label(),
+            rain_end.isoformat(),
+            reading.value,
+        )
+        self.dry_since = rain_end

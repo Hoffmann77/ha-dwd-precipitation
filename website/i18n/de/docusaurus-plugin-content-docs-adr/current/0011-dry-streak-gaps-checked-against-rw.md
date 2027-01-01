@@ -1,6 +1,7 @@
 # 0011 — Lücken in der Quelle des Trockenzählers werden gegen die Stunden von RW geprüft
 
-Status: angenommen (2026.11.0)
+Status: angenommen (2026.11.0); was eine Runde beendet, abgelöst durch
+[0015](0015-a-missing-file-does-not-hold-up-a-backlog.md)
 
 ## Kontext {#context}
 

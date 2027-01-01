@@ -17,7 +17,8 @@ rules, and the [ADRs](/development/adr) the reasoning behind them.
 | `products.py` | One coordinator subclass per DWD product: URL, fetch, parse, grid lookup |
 | `entity.py` | `DwdCoordinatorEntity`, the base of every entity: unique id, device, availability, the description mechanism |
 | `sensor.py`, `binary_sensor.py` | The entity descriptions and the special sensors (totals, dry streak, rain events, rain warnings) |
-| `dry_streak.py`, `precipitation_total.py` | Pure logic of the dry streak and the running totals |
+| `dry_streak.py`, `precipitation_total.py` | `DryStreak` and `RunningTotal`: what the two sensors keep between releases, and the order of their steps |
+| `release_backlog.py` | `ReleaseBacklog`: the missed releases a feature still needs, and the background rounds that fetch them |
 | `rain_events_tracker.py` | The rain events of one entry in Home Assistant: store, background fill, save policy |
 | `release_grid.py` | `ReleaseGrid`: a product's release times on its own clock |
 | `release_schedule.py` | `ReleaseSchedule`: the grid plus the publication delay and the grace period: which release is due, when to fetch it, when a value is too old |
@@ -118,7 +119,10 @@ whole archive, with one warning per run of fallbacks.
 
 - **Running totals** are keyed on the release, never on the value changing,
   and backfill missed releases from a stored pending list
-  ([ADR 0005](/development/adr/0005-running-totals)).
+  ([ADR 0005](/development/adr/0005-running-totals)). The totals, the dry
+  streak and the hourly history fetch what they missed through the same
+  `ReleaseBacklog`: a file DWD does not have is skipped, an outage ends the
+  round ([ADR 0015](/development/adr/0015-a-missing-file-does-not-hold-up-a-backlog)).
 - **Timespan without precipitation** binds to the coordinator of the chosen
   source; RW is counted from its 10-minute runs
   ([ADR 0003](/development/adr/0003-rw-10-minute-runs-only-for-the-dry-streak)),

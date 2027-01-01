@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
-import aiohttp
 import pytest
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
@@ -19,7 +18,6 @@ from custom_components.dwd_precipitation.hourly_history import (
     HOURLY_HISTORY_STORE_VERSION,
     HourlyHistoryState,
     hour_window,
-    hours_to_fetch,
     missing_hours,
 )
 from custom_components.dwd_precipitation.precipitation_total import (
@@ -31,6 +29,7 @@ from custom_components.dwd_precipitation.sensor import HourlyHistorySensor
 
 from tests.entity_ids import OPT_IN_SINCE_2026_10_0, RELEASED_2026_10_0_IDS
 
+from .product_helpers import DWD_DOWN, http_error
 from .test_setup_entry import _patched_products
 
 UTC = timezone.utc
@@ -54,12 +53,12 @@ def _stored(hass_storage, entry, hours: dict[datetime, float | None]) -> None:
     }
 
 
-def _rw_file(rain=lambda _t: 0.5, missing=()):
-    """A fake RW _fetch_and_parse: ``rain(hour)`` mm, 404 for ``missing``."""
+def _rw_file(rain=lambda _t: 0.5, missing=(), error: Exception = DWD_DOWN):
+    """A fake RW _fetch_and_parse: ``rain(hour)`` mm, ``error`` for ``missing``."""
 
     async def fetch(ts: datetime):
         if ts in missing:
-            raise aiohttp.ClientError("404")
+            raise error
         meta = ProductMetadata("RW", ts, data_start=ts - HOUR, data_end=ts)
         return {"amount": rain(ts)}, {"amount": meta}
 
@@ -71,8 +70,8 @@ async def _adopt(rw: RadolanRW, release: datetime, mm: float | None = 0.5) -> No
     await rw._async_on_new_release(release, {"amount": mm}, {})
     history = rw.history
     assert history is not None
-    if history.fill_task is not None:
-        await history.fill_task
+    if history._backlog is not None and history._backlog.task is not None:
+        await history._backlog.task
 
 
 # ---------------------------------------------------------------------------
@@ -88,12 +87,6 @@ def test_the_window_ends_at_the_latest_hour() -> None:
 def test_missing_hours_are_the_window_minus_the_held() -> None:
     state = HourlyHistoryState({T: 0.1, T - 2 * HOUR: None})
     assert missing_hours(state, GRID, T, 3) == [T - HOUR]
-
-
-def test_only_hours_opendata_keeps_are_fetched_newest_first() -> None:
-    fetchable = hours_to_fetch(HourlyHistoryState(), GRID, T, 72)
-    assert fetchable[0] == T and len(fetchable) == RW_KEPT + 1
-    assert fetchable[-1] == T - RW_KEPT * HOUR
 
 
 def test_the_state_round_trips_and_rejects_damage() -> None:
@@ -136,7 +129,35 @@ async def test_missing_hours_are_fetched_newest_first(make_coordinator) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_fetch_ends_the_round_and_is_retried(make_coordinator, caplog) -> None:
+async def test_only_hours_opendata_keeps_are_fetched(make_coordinator) -> None:
+    rw = make_coordinator(RadolanRW, {**ON, "hourly_history_hours": 72})
+    fetch = _rw_file()
+    with patch.object(RadolanRW, "_fetch_and_parse", new=fetch):
+        await _adopt(rw, T)
+
+    assert [c.args[0] for c in fetch.call_args_list] == [
+        T - k * HOUR for k in range(1, RW_KEPT + 1)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_hour_dwd_does_not_have_does_not_hold_up_the_older_ones(make_coordinator, caplog) -> None:
+    caplog.set_level("INFO")
+    rw = make_coordinator(RadolanRW, {**ON, "hourly_history_hours": 4})
+    fetch = _rw_file(missing={T - 2 * HOUR}, error=http_error(404))
+    with patch.object(RadolanRW, "_fetch_and_parse", new=fetch):
+        await _adopt(rw, T)
+        await _adopt(rw, T + HOUR)
+
+    assert set(rw.history.state.hours) == {T + HOUR, T, T - HOUR}  # T-3 left the window
+    tried = [c.args[0] for c in fetch.call_args_list]
+    assert tried == [T - HOUR, T - 2 * HOUR, T - 3 * HOUR, T - 2 * HOUR]
+    infos = [r for r in caplog.records if "hourly precipitation history" in r.message]
+    assert len(infos) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_outage_ends_the_round_and_is_retried(make_coordinator, caplog) -> None:
     rw = make_coordinator(RadolanRW, {**ON, "hourly_history_hours": 4})
     fetch = _rw_file(missing={T - 2 * HOUR})
     with patch.object(RadolanRW, "_fetch_and_parse", new=fetch):

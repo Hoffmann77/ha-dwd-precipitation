@@ -63,6 +63,9 @@ save_deadline.py      SaveDeadline: the fixed idle-save time an entry's
 release_grid.py       ReleaseGrid: a product's release times on its own
                       clock (see "Release timing"). HA-free, no relative
                       imports: the parser and live tiers import it as is.
+release_backlog.py    ReleaseBacklog: the missed releases the totals, the dry
+                      streak and the hourly history still need, and the
+                      rounds that fetch them (see "Missed releases").
 release_schedule.py   ReleaseSchedule: the grid plus delay and grace: which
                       release is due, when to fetch, when a value is stale.
 radar/                The HA-free core: parsers and pure domain logic (no
@@ -320,19 +323,39 @@ than one with a source option, because switching the source would make a
 
 **Backfill.** Missed releases (`missed_releases`, at most `max_backfill`: 47
 for RW, 1 for `sf_2350`, what OpenData keeps besides the current release: 48 h
-of RW runs and 48 hourly SF files) go on a `pending` list stored in
-the restore data with the total. `RunningTotal` fetches them oldest first
-and removes each only once it has been added (or turned out to hold no data
-for the cell), so a restart resumes the list (`start_backfill` at startup)
-and a failed fetch is retried with the next counted release. A new release is
+of RW runs and 48 hourly SF files) go on a `ReleaseBacklog` (see "Missed
+releases"), stored as `pending` in the restore data with the total, so a
+restart resumes it (`start_backfill` at startup). A newly counted release is
 the retry trigger, not every coordinator update: during a DWD outage the
 coordinator's own fast-poll retries would otherwise refetch the backlog each
 minute. Both `missed_releases` and `split_fetchable` cut at the same release,
 `grid.back(current, max_backfill)`, so a DST day counts as one release and the
 walk never goes further back than the window however long the outage: a gap
 older than it is logged once (INFO) and left out, as is a pending entry that
-aged out. One round runs at a time; releases that join meanwhile are picked up
-by the running round, and the state is written once per round.
+aged out. The state is written once per round.
+
+## Missed releases
+
+The totals, the dry streak and the hourly history fetch what they missed
+through one `ReleaseBacklog` each (`release_backlog.py`, ADR 0015). Owners
+`add()` what they need, `start(latest)` a round, get each fetched release in
+`take` and the outcome in `finished`, and store `releases` themselves if they
+must survive a restart. The rules are the same for all:
+
+- One round at a time, newest first; releases that join meanwhile are picked
+  up by the running round. A release leaves the list only once fetched.
+- `is_outage(err)` (`utils.py`) decides after a failure: a 404/410 or an
+  unreadable file is skipped and the round goes on, so one hour DWD never
+  published cannot hold up the ones before it; anything else (connection,
+  timeout, other HTTP errors) ends the round, so an outage costs one request.
+- A skipped release is asked for again only once `latest` has moved on; the
+  latest itself every time, since its 404 usually means DWD is late.
+- Each owner decides when to start: the total with a newly counted release,
+  the dry streak with a new reading, the history with an adopted release; never
+  with a coordinator's own retries.
+
+The rain-events fill is not one of them: it has a time budget and a fixed
+order across three kinds of data.
 
 `Peak intensity next 60 min` / `next 60–120 min` drop the `Precipitation` head
 noun on purpose: they are mm/h rather than mm, and the shorter head stops them
@@ -689,13 +712,11 @@ streak (`DryStreak`) keeps `watched_until`, the end of the newest hour the sourc
 A new reading whose hour starts after it left time unwatched (no data for the
 cell, DWD failing, HA down: `watched_until` is restored with `dry_since`), and
 `unwatched_hours` lists the RW clock hours overlapping that stretch. They go
-on `gap_hours`, stored with the anchor, and are fetched in the background with
-`rw.async_fetch_release`, newest first, within `RW_KEPT` (47, shared with the
-RW total's `max_backfill`); an hour at or above the threshold moves
-`dry_since` to its end, never back. An hour leaves the list once fetched (dry,
-wet or without data); the first failure ends the round (newest first, so an
-hour deleted early at the old end cannot hold up the rest), and only a *new*
-reading retries, so a
+on a `ReleaseBacklog` (see "Missed releases"), stored as `gap_hours` with the
+anchor, and are fetched with `rw.async_fetch_release` within `RW_KEPT` (47,
+shared with the RW total's `max_backfill`); an hour at or above the threshold
+moves `dry_since` to its end, never back. An hour leaves the list once fetched
+(dry, wet or without data), and only a *new* reading starts a round, so a
 coordinator's own retries never refetch. Hours not released yet wait for a
 later reading. RW for both sources: for `rw` it is the same family the source
 reads (the :00 run of `rw_10min`). SF is not used for gaps: a 24 h total
@@ -890,11 +911,11 @@ keeps, for blueprints that sum rain over many hours (ADR 0014):
   downloads (the total's backfill, the dry streak's gap check) and answers an
   hour already held from the history, with the clock-hour window as metadata.
   That is the one exception to `async_fetch_release` having no side effects.
-- **Fill.** With the fetch option, every adopted release starts a background
-  round fetching the missing hours OpenData still keeps (`RW_KEPT`, in
-  `const.py`), newest first; the first failure ends it (one INFO per run of
-  failures) and the next release retries. The fill downloads through
-  `_async_fetch_hour`, past the lookup.
+- **Fill.** With the fetch option, every adopted release starts a round of the
+  history's `ReleaseBacklog` (see "Missed releases") for the missing hours
+  OpenData still keeps (`RW_KEPT`, in `const.py`), with one INFO per run of
+  rounds with a failure. Its list is recomputed from the hours held, not
+  stored. The fill downloads through `_async_fetch_hour`, past the lookup.
 - **View.** The window ends at the newest RW hour *due*
   (`schedule.latest_due(now)`), so a late hour shows in
   `missing` instead of vanishing. `hours` maps each held hour's end to its mm

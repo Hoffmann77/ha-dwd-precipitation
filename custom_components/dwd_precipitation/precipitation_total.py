@@ -29,11 +29,12 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.helpers.restore_state import ExtraStoredData
 
 from .const import KEY_AMOUNT
+from .release_backlog import ReleaseBacklog
 from .release_grid import ReleaseGrid
 from .radar.isotime import iso, parse_utc
 
 if TYPE_CHECKING:
-    from .coordinator import BaseProductUpdateCoordinator
+    from .coordinator import BaseProductUpdateCoordinator, CoordinatorData
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -144,41 +145,18 @@ def missed_releases(
     return grid.walk(max(first, oldest), current), lost
 
 
-def split_fetchable(
-    grid: ReleaseGrid,
-    pending: list[datetime],
-    current: datetime,
-    limit: int,
-) -> tuple[list[datetime], list[datetime]]:
-    """Split pending releases into (still fetchable, given up), oldest first.
-
-    ``pending`` are missed releases not yet added. Fetchable means among the
-    ``limit`` releases before ``current``: the same window missed_releases
-    draws from, and what DWD keeps on OpenData. Anything older can no longer be
-    fetched, so the sensor drops it and logs it once. Counted on the grid, so a
-    local-time product's DST days count as one release each.
-
-    """
-    oldest = grid.back(current, limit)
-    releases = sorted(set(pending))
-
-    return (
-        [r for r in releases if r >= oldest],
-        [r for r in releases if r < oldest],
-    )
-
-
 class RunningTotal:
     """The rain of every release since setup, each counted once.
 
     The first release seen only sets the starting point: its window predates
     the sensor, so the total starts at 0. After a gap (Home Assistant was down,
     or DWD failed for longer than a release) the missed releases go on the
-    ``pending`` list, which is stored with the total, and are fetched in the
-    background and added as they arrive. A release leaves the list only once it
-    is added, so neither a restart nor a failed fetch loses it: what is left is
+    backlog, which is stored with the total, and are fetched in the background
+    and added as they arrive. A release leaves the backlog only once it is
+    added, so neither a restart nor a failed fetch loses it: what is left is
     tried again at startup and with every new release, until it is too old for
-    OpenData to still serve.
+    OpenData to still serve. They are fetched newest first (see
+    ReleaseBacklog); the sum is the same in any order.
 
     """
 
@@ -196,19 +174,26 @@ class RunningTotal:
         release and its background tasks are used, never its current data.
         ``max_backfill`` is how many releases before the current one OpenData
         keeps, ``label`` names the sensor in the log, and ``changed`` is called
-        after a background round that added something.
+        after a background round that fetched something.
 
         """
         self._source = source
         self._max_backfill = max_backfill
         self._label = label
-        self._changed = changed
+        self._backlog: ReleaseBacklog[CoordinatorData] = ReleaseBacklog(
+            source,
+            max_backfill,
+            fetch=source.async_fetch_release,
+            take=lambda _release, fetched: self._add(fetched.data.get(KEY_AMOUNT)),
+            # One state write per round, not one per release: a restart after
+            # two days down backfills 47 releases.
+            finished=lambda done: changed() if done.fetched else None,
+            name=lambda: f"{label()} backfill",
+        )
         # A counted release always has a total: last_release is set only
         # together with total (restore() keeps that for a damaged payload too).
         self.total: float | None = None
         self.last_release: datetime | None = None
-        self.pending: list[datetime] = []
-        self._backfilling = False
 
     def restore(self, stored: PrecipitationTotalExtraData) -> None:
         """Adopt a stored total, on the product's current release grid.
@@ -224,14 +209,14 @@ class RunningTotal:
             return
 
         self.last_release = counted_on_grid(self._source.schedule.grid, stored.last_release)
-        self.pending = list(stored.pending)
+        self._backlog.add(stored.pending)
 
     def as_stored(self) -> PrecipitationTotalExtraData:
         """Return the total, and what is still missing from it, to persist."""
         return PrecipitationTotalExtraData(
             total=self.total,
             last_release=self.last_release,
-            pending=list(self.pending),
+            pending=list(self._backlog.releases),
         )
 
     def on_release(self, release: datetime, value: Any) -> None:
@@ -240,7 +225,7 @@ class RunningTotal:
         Keyed on the release time, so a release seen twice is counted once. The
         first one only fixes the starting point, since its window began before
         the sensor existed. Releases missed since the last one counted go on
-        the pending list, and a backfill is started.
+        the backlog, and a round is started.
 
         """
         if self.last_release is not None and release <= self.last_release:
@@ -265,33 +250,22 @@ class RunningTotal:
 
         self._add(value)
         self.last_release = release
-        self.pending = sorted(set(self.pending) | set(missed))
+        self._backlog.add(missed)
 
         # A new release means DWD is serving again: retry what is missing.
         self.start_backfill()
 
-    def _add(self, value: Any) -> bool:
-        """Add one release's amount; return whether it was a usable one."""
-        if (mm := countable(value)) is None:
-            return False
-        self.total = (self.total or 0.0) + mm
-        return True
+    def _add(self, value: Any) -> None:
+        """Add one release's amount, if it is a usable one."""
+        if (mm := countable(value)) is not None:
+            self.total = (self.total or 0.0) + mm
 
     def start_backfill(self) -> None:
-        """Give up on releases too old to fetch, and fetch the rest.
-
-        Pending releases OpenData no longer keeps are dropped and logged once.
-        The rest are fetched in a background task, one round at a time; a round
-        already running picks up what joined.
-
-        """
+        """Fetch the missed releases in the background; log those too old for it."""
         if self.last_release is None:
             return
 
-        self.pending, gone = split_fetchable(
-            self._source.schedule.grid, self.pending, self.last_release, self._max_backfill
-        )
-        if gone:
+        if gone := self._backlog.start(self.last_release):
             _LOGGER.info(
                 "%s: %s missed DWD release(s) from %s to %s could not be "
                 "fetched while DWD still served them, so the total leaves "
@@ -300,60 +274,4 @@ class RunningTotal:
                 len(gone),
                 gone[0].isoformat(),
                 gone[-1].isoformat(),
-            )
-
-        if not self.pending or self._backfilling:
-            return
-
-        self._backfilling = True
-        self._source.async_run_in_background(
-            self._async_backfill(), f"{self._label()} backfill"
-        )
-
-    async def _async_backfill(self) -> None:
-        """Fetch the pending releases, oldest first, and add them to the total.
-
-        Each is tried once per round, including any that join the list while
-        the round runs. A release leaves the list only once it is fetched; a
-        failure stays for the next round, which the next new release starts.
-        The state is written once per round.
-
-        """
-        tried: set[datetime] = set()
-        failed = 0
-        added = False
-        try:
-            while todo := [r for r in self.pending if r not in tried]:
-                release = todo[0]
-                tried.add(release)
-                try:
-                    fetched = await self._source.async_fetch_release(release)
-                    value = fetched.data.get(KEY_AMOUNT)
-                except Exception as err:  # noqa: BLE001 - retried next round
-                    _LOGGER.debug(
-                        "%s: could not backfill %s: %s",
-                        self._label(),
-                        release.isoformat(),
-                        err,
-                    )
-                    failed += 1
-                    continue
-
-                if release not in self.pending:
-                    continue  # given up on while it was being fetched
-                self.pending.remove(release)
-                added = self._add(value) or added
-        finally:
-            self._backfilling = False
-            # One state write per round, not one per release: a restart after
-            # two days down backfills 47 releases.
-            if added:
-                self._changed()
-
-        if failed:
-            _LOGGER.debug(
-                "%s: %s missed DWD release(s) could not be fetched yet; they "
-                "are retried with the next release",
-                self._label(),
-                failed,
             )
