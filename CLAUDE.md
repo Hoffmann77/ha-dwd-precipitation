@@ -60,6 +60,9 @@ rain_events_tracker.py
                       (store, background fill, save policy).
 save_deadline.py      SaveDeadline: the fixed idle-save time an entry's
                       stores share (6 h; a release does not move it).
+stored_state.py       StateFile/StoredState: one feature's file of an entry:
+                      load once, discard if unreadable, save soon or at the
+                      deadline, save at unload, delete (see "Stored state").
 release_grid.py       ReleaseGrid: a product's release times on its own
                       clock (see "Release timing"). HA-free, no relative
                       imports: the parser and live tiers import it as is.
@@ -789,8 +792,29 @@ of the bytes (archives are 3.5-17.5 MB), an RV analysis 1-2 requests and 4-7 %.
 - Not worth it elsewhere: RV needs all 25 members every release, HymecNG is one
   gzip chunk, RADOLAN files are a single small HDF5 (RW ~30 KB).
 
-## Rain events
+## Stored state
 
+The rain-events tracker and the hourly history each keep a file per entry, two
+separate ones (ADR 0014), through one `StoredState` each (`stored_state.py`).
+A `StateFile` names the file, its version and its parser; its key and version
+are pinned by a test, since changing either abandons what users have stored.
+
+- Loaded once, on first use, behind a lock. A file that cannot be loaded
+  (damaged, another version's) or whose parser raises is discarded once with
+  the file's own warning, and the state starts empty.
+- `save_soon()` writes within `SOON` (10 s); `save_idle()` at the entry's
+  `SaveDeadline`: a due time `IDLE_SAVE_DELAY` (6 h) ahead that later releases
+  do not move, made in setup and shared by every file of the entry, so a dry
+  day costs four writes. Not a plain long `async_delay_save`: HA restarts that
+  timer on every call, so a store saved with every release would only ever
+  write at shutdown.
+- Unload writes at once (an options reload must read it back). Setup deletes
+  the file of a feature that is off, `async_remove_entry` both.
+
+The owner keeps its data, its validation, and the decision what is urgent. The
+totals and the dry streak use HA's restore data instead.
+
+## Rain events
 The `Rain events` sensor (`sensor.<device>_rain_events`, key
 `radvor_rv_rain_events`) publishes the tracker's view (schema 1) as its
 attributes, a contract with blueprints: field names and semantics in the
@@ -862,20 +886,12 @@ releases of RV and HymecNG, which do not know about it.
   (`_async_fill_and_track`), and the sensor keeps the view it showed before
   (none right after a restart). Later releases queue behind a running round,
   so the tracker always sees releases in order.
-- **Persistence.** One `Store` per entry (`rain_events_store()`). Written
-  `RAIN_SAVE_DELAY` after a release while something is at stake (an event, an
-  unknown step, a wet step in the published hour, a new `last_ended`);
-  otherwise at the entry's `SaveDeadline` (`save_deadline.py`): a due time
-  `IDLE_SAVE_DELAY` (6 h) ahead that later releases do not move, shared by
-  every store of the entry, so a dry day costs four writes. Not a plain long
-  `async_delay_save`: HA restarts that timer on every call, so a store saved
-  with every release would only ever write at shutdown. Unload writes it at once (the tracker's own `entry.async_on_unload`;
-  an options reload must read it back),
-  `async_remove_entry` deletes it. A store that cannot be loaded (damaged, or
-  another version's) or whose records `RainEventsState.from_dict` rejects
-  (every field `update()` reads is checked) is discarded once with a warning:
-  that costs the event ids and up to an hour of history, where keeping it
-  would fail every release. The views are stored too, and must be: an
+- **Persistence.** A file of its own (`RAIN_EVENTS_FILE`, see "Stored
+  state"), saved soon while something is at stake (an event, an unknown step,
+  a wet step in the published hour, a new `last_ended`), else at the idle
+  deadline. `RainEventsState.from_dict` checks every field `update()` reads;
+  a discarded file costs the event ids and up to an hour of history, where
+  keeping it would fail every release. The views are stored too, and must be: an
   `unseen` event is republished from its last view, and the stored view
   answers the same release after a restart without processing it twice.
 - **Isolation.** A tracker failure is logged once and leaves the attribute
@@ -929,10 +945,9 @@ keeps, for blueprints that sum rain over many hours (ADR 0014):
   (`None`: no data for the cell); `missing` lists the rest; `hours_kept`.
   The state is the newest hour held. Always available: the hours held stay
   valid while DWD is late. All three attributes are unrecorded.
-- **Persistence.** One `Store` per entry (`hourly_history_store()`), on the
-  entry's `SaveDeadline`, written 10 s after a fill round that added hours,
-  at unload, and deleted in `async_remove_entry`. A store that cannot be read
-  is discarded with a warning; the fill refetches what OpenData keeps.
+- **Persistence.** A file of its own (`HISTORY_FILE`, see "Stored state"),
+  saved at the idle deadline and soon after a fill round that fetched hours.
+  If it had to be discarded, the fill refetches what OpenData keeps.
 
 ## Rain warnings
 

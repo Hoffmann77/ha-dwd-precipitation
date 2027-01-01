@@ -18,8 +18,12 @@ from .options import DwdOptions, rain_warning_rule, rain_warning_subentries
 from .radar.rain_warning import RainWarning
 from .utils import DownloadCache
 from .const import CONF_DRY_STREAK_SOURCE, LEGACY_DRY_STREAK_SOURCE, PLATFORMS
-from .hourly_history import HourlyHistory, build_hourly_history
-from .rain_events_tracker import RainEventsTracker, build_rain_tracker
+from .hourly_history import HISTORY_FILE, HourlyHistory, build_hourly_history
+from .rain_events_tracker import (
+    RAIN_EVENTS_FILE,
+    RainEventsTracker,
+    build_rain_tracker,
+)
 from .save_deadline import SaveDeadline
 from .products import (
     RadvorRS,
@@ -158,10 +162,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: DwdConfigEntry) -> bool:
         # Neither the option nor a rain warning uses it any more: drop what the
         # tracker stored, so using it again starts clean rather than from a
         # state days out of date.
-        await RainEventsTracker.async_remove(hass, entry.entry_id)
+        await RAIN_EVENTS_FILE.async_remove(hass, entry.entry_id)
     if history is None:
         # Likewise the hourly history: turning it on again starts clean.
-        await HourlyHistory.async_remove(hass, entry.entry_id)
+        await HISTORY_FILE.async_remove(hass, entry.entry_id)
 
     entry.runtime_data = DwdRuntimeData(
         by_key,
@@ -237,11 +241,11 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Delete what the entry stored when it is removed.
 
     Called once, after the user deletes the entry. The rain-events tracker and
-    the hourly history keep files of their own (a Store each per entry); the
+    the hourly history keep files of their own (one each per entry); the
     totals and the dry streak live in Home Assistant's restore state, which
     goes with the entities. Deleting the files here means a removed entry
     leaves nothing behind.
 
     """
-    await RainEventsTracker.async_remove(hass, entry.entry_id)
-    await HourlyHistory.async_remove(hass, entry.entry_id)
+    await RAIN_EVENTS_FILE.async_remove(hass, entry.entry_id)
+    await HISTORY_FILE.async_remove(hass, entry.entry_id)

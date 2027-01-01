@@ -526,7 +526,7 @@ async def test_unloading_writes_the_rain_events_state(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     tracker = entry.runtime_data.rain_tracker
-    tracker.state = RainEventsState(base=datetime(2025, 6, 1, 12, 0, tzinfo=timezone.utc))
+    tracker.stored.state = RainEventsState(base=datetime(2025, 6, 1, 12, 0, tzinfo=timezone.utc))
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()

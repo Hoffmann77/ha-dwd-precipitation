@@ -17,12 +17,12 @@ from custom_components.dwd_precipitation.const import KEY_RAIN_EVENTS
 from custom_components.dwd_precipitation.coordinator import CoordinatorData
 from custom_components.dwd_precipitation.products import RadvorRV
 from custom_components.dwd_precipitation.rain_events_tracker import (
-    RAIN_EVENTS_STORE_VERSION,
+    RAIN_EVENTS_FILE,
     RainEventsTracker,
-    rain_events_store_key,
 )
 
 from custom_components.dwd_precipitation.save_deadline import SaveDeadline
+from custom_components.dwd_precipitation.stored_state import SOON
 
 from tests.factories.radvor import RangeServer, make_radvor_tar
 from tests.integration.product_helpers import rv_what
@@ -113,12 +113,12 @@ async def rv_tracked(make_coordinator):
 
     yield _make
     for coord in built:
-        await coord.tracker.async_save()
+        await coord.tracker.stored.async_save()
 
 
-def _stored(hass_storage, entry, data, version=RAIN_EVENTS_STORE_VERSION) -> None:
+def _stored(hass_storage, entry, data, version=RAIN_EVENTS_FILE.version) -> None:
     """Put ``data`` where the entry's rain-events Store reads it."""
-    key = rain_events_store_key(entry.entry_id)
+    key = RAIN_EVENTS_FILE.key(entry.entry_id)
     hass_storage[key] = {"version": version, "minor_version": 1, "key": key, "data": data}
 
 
@@ -329,7 +329,7 @@ async def test_rv_state_survives_a_restart_through_the_store(rv_tracked, make_en
     entry = make_entry({"rain_events": True})
     before = rv_tracked(entry=entry)
     first, _ = await _rv_release(before, world, "14:00")
-    await before.tracker.async_save()  # what unloading the entry does
+    await before.tracker.stored.async_save()  # what unloading the entry does
 
     restarted = rv_tracked(entry=entry)
     world.requests.clear()
@@ -342,11 +342,10 @@ async def test_rv_state_survives_a_restart_through_the_store(rv_tracked, make_en
 
 @pytest.mark.asyncio
 async def test_rv_saves_promptly_only_while_something_is_at_stake(rv_tracked) -> None:
-    from custom_components.dwd_precipitation.rain_events_tracker import RAIN_SAVE_DELAY
     from custom_components.dwd_precipitation.save_deadline import IDLE_SAVE_DELAY
 
     coord = rv_tracked()
-    store = coord.tracker.store
+    store = coord.tracker.stored.store
     with patch.object(store, "async_delay_save", wraps=store.async_delay_save) as save:
         await _rv_release(coord, _RVWorld(lambda _t: 0.0), "14:00")
         idle = save.call_args.args[1]
@@ -357,7 +356,7 @@ async def test_rv_saves_promptly_only_while_something_is_at_stake(rv_tracked) ->
         assert save.call_args.args[1] <= idle
 
         await _rv_release(coord, _RVWorld(_rain_between("15:00", "15:10")), "14:10")
-        assert save.call_args.args[1] == RAIN_SAVE_DELAY.total_seconds()
+        assert save.call_args.args[1] == SOON
 
 
 @pytest.mark.asyncio
@@ -383,7 +382,7 @@ async def test_rv_unreadable_store_starts_over(rv_tracked, make_entry, hass_stor
 async def test_rv_store_that_cannot_be_loaded_starts_over(rv_tracked, make_entry, hass_storage, caplog) -> None:
     """A store HA cannot load (a newer version, say) is discarded, not retried."""
     entry = make_entry({"rain_events": True})
-    _stored(hass_storage, entry, {}, version=RAIN_EVENTS_STORE_VERSION + 1)
+    _stored(hass_storage, entry, {}, version=RAIN_EVENTS_FILE.version + 1)
     coord = rv_tracked(entry=entry)
     data, _ = await _rv_release(coord, _RVWorld(lambda _t: 0.0), "14:00")
     second, _ = await _rv_release(coord, _RVWorld(lambda _t: 0.0), "14:05")
@@ -543,7 +542,7 @@ async def test_rv_type_before_the_first_release_loads_the_store_once(
     entry = make_entry({"rain_events": True})
     before = rv_tracked(entry=entry)
     first, _ = await _rv_release(before, world, "14:00")
-    await before.tracker.async_save()
+    await before.tracker.stored.async_save()
 
     restarted = rv_tracked(entry=entry)
     tracker = restarted.tracker

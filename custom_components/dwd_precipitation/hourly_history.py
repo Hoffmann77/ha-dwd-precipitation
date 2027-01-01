@@ -13,54 +13,35 @@ the history also fetches the hours it is missing itself, as far back as
 OpenData keeps them (RW_KEPT), and every other fetch of an hour it already
 holds is answered from it instead of downloaded again.
 
-Kept in a Store per entry; idle data is written at the entry's SaveDeadline,
-and at once after a round that fetched hours, since refetching 47 files after
-a second crash would cost more than one write.
+Kept in a file per entry (StoredState); written at the entry's SaveDeadline,
+and within seconds of a round that fetched hours, since refetching 47 files
+after a second crash would cost more than one write.
 
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN, KEY_AMOUNT, RW_KEPT
+from .const import KEY_AMOUNT, RW_KEPT
 from .radar.isotime import iso, parse_utc
 from .release_backlog import ReleaseBacklog, Round
 from .release_grid import ReleaseGrid
 from .save_deadline import SaveDeadline
+from .stored_state import StateFile, StoredState
 from .utils import FailureLatch
 
 if TYPE_CHECKING:
     from .products import RadolanRW
 
 _LOGGER = logging.getLogger(__name__)
-
-HOURLY_HISTORY_STORE_VERSION = 1
-
-# How soon the history is written after a round that fetched hours.
-HOURLY_HISTORY_FILL_SAVE_DELAY = timedelta(seconds=10)
-
-
-def hourly_history_store(hass: HomeAssistant, entry_id: str) -> Store:
-    """Return the Store of one config entry's hourly history.
-
-    The one place it is built, so the history and the clean-up on option-off
-    and entry removal use the same key and version.
-
-    """
-    return Store(
-        hass, HOURLY_HISTORY_STORE_VERSION, f"{DOMAIN}.{entry_id}.hourly_history"
-    )
-
 
 @dataclass
 class HourlyHistoryState:
@@ -97,6 +78,18 @@ class HourlyHistoryState:
                 raise ValueError(f"hour amount {mm!r}")
             out[end] = mm
         return cls(out)
+
+
+HISTORY_FILE = StateFile(
+    "hourly_history",
+    version=1,
+    empty=HourlyHistoryState,
+    parse=HourlyHistoryState.from_dict,
+    discarded=(
+        "Discarding the saved hourly precipitation history, which could not be "
+        "read (%s). Hours DWD still serves are fetched again"
+    ),
+)
 
 
 def hour_window(grid: ReleaseGrid, latest: datetime, kept: int) -> list[datetime]:
@@ -151,18 +144,14 @@ class HourlyHistory:
                 finished=self._round_finished,
                 name=lambda: "Hourly precipitation history fill",
             )
-        self.store = hourly_history_store(hass, entry.entry_id)
-        self.save_deadline = save_deadline
-        self.state: HourlyHistoryState | None = None
-        self._load_lock = asyncio.Lock()
+        self.stored = StoredState(hass, entry, HISTORY_FILE, save_deadline)
         self._listeners: list[CALLBACK_TYPE] = []
         self._fill_latch = FailureLatch()
-        entry.async_on_unload(self.async_save)
 
-    @staticmethod
-    async def async_remove(hass: HomeAssistant, entry_id: str) -> None:
-        """Delete an entry's stored history (option turned off, entry removed)."""
-        await hourly_history_store(hass, entry_id).async_remove()
+    @property
+    def state(self) -> HourlyHistoryState | None:
+        """Return the hours held; None before they were loaded."""
+        return self.stored.state
 
     @callback
     def async_add_listener(self, update: CALLBACK_TYPE) -> CALLBACK_TYPE:
@@ -177,29 +166,13 @@ class HourlyHistory:
             update()
 
     async def async_state(self) -> HourlyHistoryState:
-        """Return the history, loading it from the store on first use.
+        """Return the history, loading it from its file on first use.
 
-        A store that cannot be read is discarded with a warning: the hours
-        OpenData still keeps are fetched again, the older ones stay missing.
+        If that cannot be read, the hours OpenData still keeps are fetched
+        again; the older ones stay missing.
 
         """
-        async with self._load_lock:
-            if self.state is None:
-                self.state = await self._async_load()
-        return self.state
-
-    async def _async_load(self) -> HourlyHistoryState:
-        """Read the history from the store; an empty one if it cannot be read."""
-        try:
-            raw = await self.store.async_load()
-            return HourlyHistoryState.from_dict(raw) if raw else HourlyHistoryState()
-        except Exception as err:  # noqa: BLE001 - any unreadable store
-            _LOGGER.warning(
-                "Discarding the saved hourly precipitation history, which could "
-                "not be read (%s). Hours DWD still serves are fetched again",
-                err or type(err).__name__,
-            )
-            return HourlyHistoryState()
+        return await self.stored.async_get()
 
     async def async_lookup(self, hour: datetime) -> tuple[bool, float | None]:
         """Return whether ``hour`` is held, and its amount (None: no data)."""
@@ -218,7 +191,7 @@ class HourlyHistory:
             if self._keep(await self.async_state(), hour, mm):
                 if self._backlog is not None:
                     self._backlog.discard(hour)
-                self._schedule_save()
+                self.stored.save_idle()
                 self._notify()
         except Exception:  # noqa: BLE001 - a history failure must not fail a fetch
             _LOGGER.exception("Could not record RW hour %s in the hourly history", hour)
@@ -237,7 +210,7 @@ class HourlyHistory:
             self._keep(state, release, data.get(KEY_AMOUNT))
             oldest = hour_window(self.grid, release, self.hours_kept)[0]
             state.hours = {t: v for t, v in state.hours.items() if t >= oldest}
-            self._schedule_save()
+            self.stored.save_idle()
             if self._backlog is not None:
                 # Every missing hour; start() leaves out what OpenData lacks.
                 self._backlog.releases = missing_hours(
@@ -257,11 +230,6 @@ class HourlyHistory:
                 return False
         state.hours[hour] = mm
         return True
-
-    def _schedule_save(self) -> None:
-        """Write the history at the entry's idle-save deadline."""
-        if self.state is not None:
-            self.save_deadline.delay_save(self.store, self.state.as_dict)
 
     def _take(self, hour: datetime, mm: float | None) -> None:
         """Keep one hour the fill fetched."""
@@ -285,16 +253,9 @@ class HourlyHistory:
                 hour.strftime("%Y-%m-%d %H:%M UTC"),
                 err or type(err).__name__,
             )
-        if done.fetched and self.state is not None:
-            self.store.async_delay_save(
-                self.state.as_dict, HOURLY_HISTORY_FILL_SAVE_DELAY.total_seconds()
-            )
+        if done.fetched:
+            self.stored.save_soon()
             self._notify()
-
-    async def async_save(self) -> None:
-        """Write the history now (entry unload); nothing before it is loaded."""
-        if self.state is not None:
-            await self.store.async_save(self.state.as_dict())
 
     def view(self, latest: datetime | None) -> dict[str, Any]:
         """Return the sensor's attributes for the window ending ``latest``.

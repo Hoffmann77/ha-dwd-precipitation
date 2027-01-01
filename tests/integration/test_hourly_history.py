@@ -15,7 +15,7 @@ from custom_components.dwd_precipitation.const import DOMAIN, RW_KEPT
 from custom_components.dwd_precipitation.coordinator import ProductMetadata
 from custom_components.dwd_precipitation.entity import unique_id_for
 from custom_components.dwd_precipitation.hourly_history import (
-    HOURLY_HISTORY_STORE_VERSION,
+    HISTORY_FILE,
     HourlyHistoryState,
     build_hourly_history,
     hour_window,
@@ -41,14 +41,10 @@ GRID = ReleaseGrid(RadolanRW.RELEASE_INTERVAL, RadolanRW.RELEASE_OFFSET)
 ON = {"hourly_history": True}
 
 
-def _store_key(entry_id: str) -> str:
-    return f"{DOMAIN}.{entry_id}.hourly_history"
-
-
 def _stored(hass_storage, entry, hours: dict[datetime, float | None]) -> None:
-    key = _store_key(entry.entry_id)
+    key = HISTORY_FILE.key(entry.entry_id)
     hass_storage[key] = {
-        "version": HOURLY_HISTORY_STORE_VERSION,
+        "version": HISTORY_FILE.version,
         "minor_version": 1,
         "key": key,
         "data": HourlyHistoryState(dict(hours)).as_dict(),
@@ -225,7 +221,7 @@ async def test_the_history_survives_a_restart(make_rw, make_entry) -> None:
     before = make_rw(entry=entry)
     with patch.object(RadolanRW, "_fetch_and_parse", new=_rw_file()):
         await _adopt(before, T, mm=0.7)
-    await before.history.async_save()  # what unloading the entry does
+    await before.history.stored.async_save()  # what unloading the entry does
 
     after = make_rw(entry=entry)
     fetch = _rw_file()
@@ -240,7 +236,7 @@ async def test_the_history_survives_a_restart(make_rw, make_entry) -> None:
 @pytest.mark.asyncio
 async def test_an_unreadable_store_is_discarded(make_rw, make_entry, hass_storage, caplog) -> None:
     entry = make_entry({**ON, "hourly_history_fetch": False})
-    key = _store_key(entry.entry_id)
+    key = HISTORY_FILE.key(entry.entry_id)
     hass_storage[key] = {"version": 1, "minor_version": 1, "key": key, "data": {"hours": [1]}}
     rw = make_rw(entry=entry)
     await _adopt(rw, T)
@@ -311,7 +307,7 @@ async def test_the_entry_stores_share_one_deadline(make_entry, hass: HomeAssista
         await hass.async_block_till_done()
 
     data = entry.runtime_data
-    assert data.hourly_history.save_deadline is data.rain_tracker.save_deadline
+    assert data.hourly_history.stored._deadline is data.rain_tracker.stored._deadline
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -351,7 +347,7 @@ async def test_turning_it_off_removes_the_sensor_and_the_store(make_entry, hass:
         await hass.async_block_till_done()
 
     assert _history_state(hass, entry)[0] is None
-    assert _store_key(entry.entry_id) not in hass_storage
+    assert HISTORY_FILE.key(entry.entry_id) not in hass_storage
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -367,7 +363,7 @@ async def test_removing_the_entry_deletes_the_store(make_entry, hass: HomeAssist
     assert await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert _store_key(entry.entry_id) not in hass_storage
+    assert HISTORY_FILE.key(entry.entry_id) not in hass_storage
 
 
 @pytest.mark.asyncio

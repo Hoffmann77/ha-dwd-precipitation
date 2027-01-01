@@ -5,7 +5,7 @@ The tracker combines three products: how much it rained in each step (RV),
 what fell (HymecNG), and up to which hour the gauge-adjusted hours reach (RW,
 through the hourly history, if the entry keeps one). It is built with a way
 to get each of them and listens to the releases RV and HymecNG adopt; neither
-knows it is there. Everything else, from the Store to the save policy and the
+knows it is there. Everything else, from its file to the save policy and the
 once-per-run warnings, lives here. build_rain_tracker does the wiring.
 
 """
@@ -22,9 +22,8 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN, KEY_PRECIPITATION_TYPE, KEY_RAIN_EVENTS
+from .const import KEY_PRECIPITATION_TYPE, KEY_RAIN_EVENTS
 from .options import tracks_rain_events
 from .save_deadline import SaveDeadline
 from .radar.rain_events import (
@@ -40,6 +39,7 @@ from .radar.rain_events import (
     update as update_rain_events,
     wet_step_milli,
 )
+from .stored_state import StateFile, StoredState
 from .utils import FailureLatch
 
 if TYPE_CHECKING:
@@ -48,34 +48,20 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-RAIN_EVENTS_STORE_VERSION = 1
-
 # One background round of filling missed analyses takes this long, at most.
 RAIN_FILL_BUDGET = timedelta(seconds=30)
 
-# How soon the state is written while an event or an unknown step is at stake;
-# otherwise at the entry's idle-save deadline (see _schedule_save).
-RAIN_SAVE_DELAY = timedelta(seconds=10)
-
-
-def rain_events_store_key(entry_id: str) -> str:
-    """Return the Store key of one config entry's rain_events state.
-
-    One store per entry, under the integration's domain; Home Assistant keeps
-    it as a file in its .storage directory.
-
-    """
-    return f"{DOMAIN}.{entry_id}.rain_events"
-
-
-def rain_events_store(hass: HomeAssistant, entry_id: str) -> Store:
-    """Return the Store of one config entry's rain_events state.
-
-    The one place it is built, so a version bump (or a migration) reaches the
-    tracker and the clean-up on option-off and entry removal alike.
-
-    """
-    return Store(hass, RAIN_EVENTS_STORE_VERSION, rain_events_store_key(entry_id))
+RAIN_EVENTS_FILE = StateFile(
+    "rain_events",
+    version=1,
+    empty=RainEventsState,
+    parse=RainEventsState.from_dict,
+    # It costs the event ids and up to an hour of measured history.
+    discarded=(
+        "Discarding the saved rain_events state, which could not be read (%s). "
+        "Event ids start over; nothing else is affected"
+    ),
+)
 
 
 def _describe_fill_failure(
@@ -138,11 +124,7 @@ class RainEventsTracker:
         join the two without a gap (None as an argument: they are not).
         ``publish`` shows a view finished in the background, and
         ``save_deadline`` is when idle data is written, shared with the entry's
-        other stores.
-
-        Writes the state once more when the entry unloads: an options change
-        reloads the entry, and the new tracker must read the current state,
-        not one a pending delayed save still holds.
+        other files.
 
         """
         self._hass = hass
@@ -154,11 +136,9 @@ class RainEventsTracker:
         self._fetch_type = fetch_type
         self._newest_rw_hour = newest_rw_hour
         self._publish = publish
-        self.store = rain_events_store(hass, entry.entry_id)
-        self.state: RainEventsState | None = None
-        self.save_deadline = save_deadline
         # RV and HymecNG both reach the state; it is loaded only once.
-        self._load_lock = asyncio.Lock()
+        self.stored = StoredState(hass, entry, RAIN_EVENTS_FILE, save_deadline)
+        # The id of the last ended event that was written, or is about to be.
         self._saved_ended: str | None = None
         # The background fill-and-track round, if one was started; and the
         # last view this run published, shown while a round is still running.
@@ -167,7 +147,11 @@ class RainEventsTracker:
         self.fill_latch = FailureLatch()
         self.type_fill_latch = FailureLatch()
         self._track_latch = FailureLatch()
-        entry.async_on_unload(self.async_save)
+
+    @property
+    def state(self) -> RainEventsState | None:
+        """Return the tracker's state; None before it was loaded."""
+        return self.stored.state
 
     async def async_on_rv_release(
         self, release: datetime, data: dict[str, Any], metadata: dict[str, Any]
@@ -215,15 +199,6 @@ class RainEventsTracker:
         if self._fetch_type is None:
             return []
         return types_to_fill(state, base, self._milli)
-
-    @staticmethod
-    async def async_remove(hass: HomeAssistant, entry_id: str) -> None:
-        """Delete an entry's stored state (option turned off, entry removed).
-
-        Turning the option on again then starts clean.
-
-        """
-        await rain_events_store(hass, entry_id).async_remove()
 
     async def async_track(
         self, release: datetime, metadata: dict[str, Any]
@@ -329,34 +304,12 @@ class RainEventsTracker:
             self._publish(view)
 
     async def _async_state(self) -> RainEventsState:
-        """Return the tracker state, loading it from the store on first use.
-
-        A store that cannot be read is discarded with a warning: that costs the
-        event ids and up to an hour of history, where keeping it would fail
-        every release. Without a store the state starts empty.
-
-        """
-        async with self._load_lock:
-            if self.state is None:
-                self.state = await self._async_load()
-                self._saved_ended = (self.state.last_ended or {}).get("id")
-        return self.state
-
-    async def _async_load(self) -> RainEventsState:
-        """Read the state from the store; a fresh one if it cannot be read."""
-        try:
-            raw = await self.store.async_load()
-            return RainEventsState.from_dict(raw) if raw else RainEventsState()
-        except Exception as err:  # noqa: BLE001 - any unreadable store
-            # Also a store written by another version: discarding it costs
-            # the event ids and up to an hour of measured history, where
-            # keeping it would fail every release until the option is off.
-            _LOGGER.warning(
-                "Discarding the saved rain_events state, which could not be "
-                "read (%s). Event ids start over; nothing else is affected",
-                err or type(err).__name__,
-            )
-            return RainEventsState()
+        """Return the tracker state, loading it from its file on first use."""
+        first = self.stored.state is None
+        state = await self.stored.async_get()
+        if first:
+            self._saved_ended = (state.last_ended or {}).get("id")
+        return state
 
     async def _async_fill_missed(self, state: RainEventsState, base: datetime) -> None:
         """Fetch what the tracker missed of the releases still in the window.
@@ -453,28 +406,19 @@ class RainEventsTracker:
         """Persist the tracker: soon while it matters, else at the deadline.
 
         While something is at stake (an event, an unknown step, a wet step in
-        the published hour, a new ended event) the state is written
-        RAIN_SAVE_DELAY after the release. On a dry day nothing is worth an
-        SD-card write every 5 minutes: the state waits for the entry's
-        idle-save deadline, which a release does not push back, and Home
-        Assistant writes it when it stops.
+        the published hour, a new ended event) the state is written within
+        seconds of the release. On a dry day nothing is worth an SD-card write
+        every 5 minutes: the state waits for the entry's idle-save deadline,
+        which a release does not push back, and Home Assistant writes it when
+        it stops.
 
         """
         ended = (state.last_ended or {}).get("id")
         if at_stake(state) or ended != self._saved_ended:
             self._saved_ended = ended
-            self.store.async_delay_save(state.as_dict, RAIN_SAVE_DELAY.total_seconds())
+            self.stored.save_soon()
         else:
-            self.save_deadline.delay_save(self.store, state.as_dict)
-
-    async def async_save(self) -> None:
-        """Write the state now (entry unload), so a reload reads it back.
-
-        Nothing is written before the state has been loaded.
-
-        """
-        if self.state is not None:
-            await self.store.async_save(self.state.as_dict())
+            self.stored.save_idle()
 
 
 def build_rain_tracker(

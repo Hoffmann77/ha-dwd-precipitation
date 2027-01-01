@@ -19,7 +19,9 @@ rules, and the [ADRs](/development/adr) the reasoning behind them.
 | `sensor.py`, `binary_sensor.py` | The entity descriptions and the special sensors (totals, dry streak, rain events, rain warnings) |
 | `dry_streak.py`, `precipitation_total.py` | `DryStreak` and `RunningTotal`: what the two sensors keep between releases, and the order of their steps |
 | `release_backlog.py` | `ReleaseBacklog`: the missed releases a feature still needs, and the background rounds that fetch them |
-| `rain_events_tracker.py` | The rain events of one entry in Home Assistant: store, background fill, save policy |
+| `rain_events_tracker.py` | The rain events of one entry in Home Assistant: background fill, tracking, what is urgent to save |
+| `hourly_history.py` | The measured hours an entry keeps, and the fill of those it missed |
+| `stored_state.py`, `save_deadline.py` | How those two keep a file each: loading, discarding, saving together every 6 hours or at once, deleting |
 | `release_grid.py` | `ReleaseGrid`: a product's release times on its own clock |
 | `release_schedule.py` | `ReleaseSchedule`: the grid plus the publication delay and the grace period: which release is due, when to fetch it, when a value is too old |
 | `config_flow.py`, `options.py` | Setup and options form, and the rain-warning subentry flow; `DwdOptions`, the options as one typed snapshot, and `rain_warning_rule()` for a warning's data |

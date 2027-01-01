@@ -20,7 +20,9 @@ dahinter.
 | `sensor.py`, `binary_sensor.py` | Die Entitätsbeschreibungen und die besonderen Sensoren (Summen, Trockenzähler, Regenereignisse, Regenwarnungen) |
 | `dry_streak.py`, `precipitation_total.py` | `DryStreak` und `RunningTotal`: was die beiden Sensoren zwischen Veröffentlichungen behalten, und die Reihenfolge ihrer Schritte |
 | `release_backlog.py` | `ReleaseBacklog`: die verpassten Veröffentlichungen, die eine Funktion noch braucht, und die Runden im Hintergrund, die sie abrufen |
-| `rain_events_tracker.py` | Die Regenereignisse eines Konfigurationseintrags in Home Assistant: Speicher, Nachfüllen im Hintergrund, Speicherstrategie |
+| `rain_events_tracker.py` | Die Regenereignisse eines Konfigurationseintrags in Home Assistant: Nachfüllen im Hintergrund, Verfolgen, was eilig zu speichern ist |
+| `hourly_history.py` | Die gemessenen Stunden, die ein Konfigurationseintrag behält, und das Nachfüllen der verpassten |
+| `stored_state.py`, `save_deadline.py` | Wie diese beiden je eine Datei führen: laden, verwerfen, alle 6 Stunden gemeinsam oder sofort speichern, löschen |
 | `release_grid.py` | `ReleaseGrid`: die Veröffentlichungstermine eines Produkts auf seiner eigenen Uhr |
 | `release_schedule.py` | `ReleaseSchedule`: das Raster plus Verzögerung und Karenzzeit: welche Veröffentlichung fällig ist, wann sie abgerufen wird, wann ein Wert zu alt ist |
 | `config_flow.py`, `options.py` | Einrichtungs- und Optionsformular und der Ablauf der Regenwarnungen als Untereinträge; `DwdOptions`, die Optionen als ein typisierter Schnappschuss, und `rain_warning_rule()` für die Daten einer Warnung |
