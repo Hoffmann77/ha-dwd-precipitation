@@ -37,10 +37,10 @@ hourly_history.py     HourlyHistory: the entry's RW hours (store, fill,
                       view) for the "Hourly precipitation history" sensor;
                       owned by the RW coordinator (see "Hourly history").
 precipitation_total.py
-                      Pure running-total logic: the persisted total payload
-                      (with its pending backfill), the reading filter, and the
-                      missed-release walk used by the PrecipitationTotalSensor
-                      in sensor.py.
+                      RunningTotal: the total, its pending backfill and the
+                      order of its steps; plus the persisted payload and the
+                      pure helpers. The PrecipitationTotalSensor in sensor.py
+                      only hands it releases, stores it and shows it.
 config_flow.py        UI config flow: collects name + lat/lon; options form
                       with one section per group of sensors, stored flat; the
                       rain-warning subentry flow (user + reconfigure).
@@ -321,9 +321,9 @@ than one with a source option, because switching the source would make a
 **Backfill.** Missed releases (`missed_releases`, at most `max_backfill`: 47
 for RW, 1 for `sf_2350`, what OpenData keeps besides the current release: 48 h
 of RW runs and 48 hourly SF files) go on a `pending` list stored in
-the restore data with the total. `_async_backfill` fetches them oldest first
+the restore data with the total. `RunningTotal` fetches them oldest first
 and removes each only once it has been added (or turned out to hold no data
-for the cell), so a restart resumes the list (`_start_backfill` at startup)
+for the cell), so a restart resumes the list (`start_backfill` at startup)
 and a failed fetch is retried with the next counted release. A new release is
 the retry trigger, not every coordinator update: during a DWD outage the
 coordinator's own fast-poll retries would otherwise refetch the backlog each

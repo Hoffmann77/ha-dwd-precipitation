@@ -1,13 +1,12 @@
 """Cumulative "Precipitation total" sensors -- needs HA installed.
 
-The entity logic is exercised against stub coordinators, as in test_sensor.py;
-the last test runs a real entry setup to cover restore and backfill end to end.
+The counting is tested on RunningTotal with a FakeSource, no entity involved;
+the last tests run a real entry setup to cover restore and backfill end to end.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -23,6 +22,7 @@ from custom_components.dwd_precipitation.const import DOMAIN
 from custom_components.dwd_precipitation.coordinator import CoordinatorData
 from custom_components.dwd_precipitation.precipitation_total import (
     PrecipitationTotalExtraData,
+    RunningTotal,
     counted_on_grid,
     countable,
     missed_releases,
@@ -38,6 +38,7 @@ from custom_components.dwd_precipitation.sensor import (
     PrecipitationTotalSensor,
 )
 
+from .product_helpers import FakeSource
 from .test_setup_entry import WORKING_PRODUCTS, _patched_products
 
 UTC = timezone.utc
@@ -52,48 +53,6 @@ SF_2350_GRID = ReleaseGrid(
     RadolanSFLastYesterday.RELEASE_OFFSET,
     BERLIN,
 )
-
-
-@pytest.fixture
-def make_total_sensor(make_coordinator):
-    """Return a factory: the RW total sensor on an RW coordinator.
-
-    ``release``/``value`` are the coordinator's current release and reading;
-    ``total``/``last_release``/``pending`` a restored state, given to the
-    sensor the way a restart does. The factory returns the sensor and the
-    background tasks it starts, as coroutines a test awaits or closes.
-    """
-
-    def _make(*, release=None, value=None, total=None, last_release=None, pending=()):
-        coordinator = make_coordinator(
-            RadolanRW,
-            curr_release=release,
-            data=None if release is None else CoordinatorData({"amount": value}, {}),
-        )
-        coordinator.async_fetch_release = AsyncMock(
-            return_value=CoordinatorData({"amount": 1.0}, {})
-        )
-        tasks: list = []
-        coordinator.config_entry.async_create_background_task = (
-            lambda _hass, coro, _name: tasks.append(coro)
-        )
-        sensor = PrecipitationTotalSensor(coordinator, RW_DESC)
-        # Not added to hass: an id for the log lines, and no state to write.
-        sensor.entity_id = "sensor.home_precipitation_total"
-        sensor.async_write_ha_state = lambda: None
-        if total is not None:
-            sensor._restore(
-                PrecipitationTotalExtraData(total, last_release, list(pending))
-            )
-        return sensor, tasks
-
-    return _make
-
-
-def _close(tasks: list) -> None:
-    """Close coroutines a test inspected but did not run."""
-    for coro in tasks:
-        coro.close()
 
 
 # --- pure helpers ----------------------------------------------------------
@@ -249,205 +208,168 @@ def test_missed_daily_releases_follow_local_time_across_dst():
     ]
 
 
-# --- entity logic -----------------------------------------------------------
+# --- RunningTotal -------------------------------------------------------------
 
 RELEASE = datetime(2026, 7, 3, 11, 0, tzinfo=UTC)
+HOUR = timedelta(hours=1)
 
 
-async def test_first_release_sets_starting_point_only(make_total_sensor):
-    sensor, tasks = make_total_sensor(release=RELEASE, value=2.5)
+class _Total(RunningTotal):
+    """RW's total on a FakeSource (every past hour 1 mm), counting its writes."""
 
-    sensor._count_new_release()
+    def __init__(self, *, total=None, last=None, pending=()) -> None:
+        self.source = FakeSource(RadolanRW, default=1.0)
+        self.writes = 0
+        super().__init__(
+            self.source,
+            RW_DESC.max_backfill,
+            label=lambda: "sensor.home_precipitation_total",
+            changed=self._written,
+        )
+        if total is not None:
+            self.restore(PrecipitationTotalExtraData(total, last, list(pending)))
 
-    assert sensor.native_value == 0.0
-    assert sensor.available
-    assert sensor.extra_state_attributes == {"counted_until": RELEASE.isoformat()}
-    assert tasks == []
+    def _written(self) -> None:
+        self.writes += 1
 
 
-async def test_no_data_yet_is_unavailable(make_total_sensor):
-    sensor, _ = make_total_sensor()
-    sensor._count_new_release()
+def test_first_release_sets_starting_point_only():
+    total = _Total()
+    total.on_release(RELEASE, 2.5)
 
+    assert (total.total, total.last_release) == (0.0, RELEASE)
+    assert total.source.tasks == []
+
+
+def test_next_release_is_added_once():
+    total = _Total(total=10.0, last=RELEASE - HOUR)
+    for _ in range(3):
+        total.on_release(RELEASE, 2.5)
+
+    assert total.total == approx(12.5)
+    assert total.last_release == RELEASE
+    assert total.source.tasks == []
+
+
+def test_equal_consecutive_values_are_both_counted():
+    """Keyed on the release, not on the value changing."""
+    total = _Total(total=0.0, last=RELEASE - HOUR)
+    total.on_release(RELEASE, 0.4)
+    total.on_release(RELEASE + HOUR, 0.4)
+
+    assert total.total == approx(0.8)
+
+
+def test_unusable_reading_is_skipped_but_marked_counted():
+    total = _Total(total=10.0, last=RELEASE - HOUR)
+    total.on_release(RELEASE, float("nan"))
+
+    assert total.total == approx(10.0)
+    assert total.last_release == RELEASE
+
+
+@pytest.mark.asyncio
+async def test_missed_releases_are_fetched_and_added():
+    total = _Total(total=10.0, last=RELEASE - 3 * HOUR)
+    total.on_release(RELEASE, 2.5)
+
+    # The current release is counted at once; the two missed ones are fetched.
+    assert total.total == approx(12.5)
+    assert total.as_stored().pending == [RELEASE - 2 * HOUR, RELEASE - HOUR]
+    await total.source.run()
+    assert total.total == approx(14.5)
+    assert total.as_stored().pending == []
+    assert total.writes == 1  # once per round
+
+
+@pytest.mark.asyncio
+async def test_release_overlapping_an_old_grid_total_is_not_counted():
+    """Upgraded from RW's HH:50 grid: 11:00 overlaps 10:50, 12:00 does not."""
+    total = _Total(total=10.0, last=datetime(2026, 7, 3, 10, 50, tzinfo=UTC))
+
+    # Restored onto the new grid: 11:00 stands for it, so it is not counted.
+    assert total.last_release == RELEASE
+    total.on_release(RELEASE, 2.5)
+    assert total.total == approx(10.0)
+
+    total.on_release(RELEASE + HOUR, 2.5)
+    assert total.total == approx(12.5)
+    assert total.source.tasks == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_release_stays_pending_until_the_next_release():
+    """A failed fetch is not lost, and is stored so a restart keeps it too."""
+    missed = [RELEASE - 2 * HOUR, RELEASE - HOUR]
+    total = _Total(total=10.0, last=RELEASE, pending=missed)
+    total.source.amounts = {missed[0]: OSError("not there yet"), missed[1]: 1.5}
+
+    total.start_backfill()  # what a restart does
+    await total.source.run()
+    assert total.total == approx(11.5)
+    assert total.as_stored().pending == [missed[0]]
+
+    total.source.amounts[missed[0]] = 1.0
+    total.on_release(RELEASE + HOUR, 2.5)
+    await total.source.run()
+    assert total.total == approx(11.5 + 2.5 + 1.0)
+    assert total.as_stored().pending == []
+
+
+@pytest.mark.asyncio
+async def test_release_without_data_leaves_the_list_and_adds_nothing():
+    """A file DWD serves without data for the cell is done, not retried."""
+    total = _Total(total=10.0, last=RELEASE, pending=[RELEASE - HOUR])
+    total.source.amounts = {RELEASE - HOUR: None}
+
+    total.start_backfill()
+    await total.source.run()
+
+    assert total.total == approx(10.0)
+    assert total.as_stored().pending == []
+    assert total.writes == 0
+
+
+def test_only_one_backfill_runs_at_a_time():
+    total = _Total(total=0.0, last=RELEASE - 3 * HOUR)
+    total.on_release(RELEASE, 0.0)
+    total.on_release(RELEASE + 2 * HOUR, 0.0)
+
+    # The second gap joins the list the running round works through.
+    assert len(total.source.tasks) == 1
+    assert total.as_stored().pending == [RELEASE - 2 * HOUR, RELEASE - HOUR, RELEASE + HOUR]
+    total.source.close()
+
+
+def test_pending_too_old_to_fetch_is_given_up(caplog):
+    caplog.set_level("INFO")
+    total = _Total(
+        total=0.0, last=RELEASE - HOUR, pending=[RELEASE - 49 * HOUR, RELEASE - 2 * HOUR]
+    )
+    total.on_release(RELEASE, 0.0)
+
+    assert total.as_stored().pending == [RELEASE - 2 * HOUR]
+    assert "1 missed DWD release(s)" in caplog.text
+    total.source.close()
+
+
+# --- the sensor ---------------------------------------------------------------
+
+
+async def test_the_sensor_shows_the_total(make_coordinator):
+    coordinator = make_coordinator(RadolanRW)
+    sensor = PrecipitationTotalSensor(coordinator, RW_DESC)
+    sensor._count()  # nothing fetched yet
     assert sensor.native_value is None
     assert not sensor.available
 
-
-async def test_next_release_is_added(make_total_sensor):
-    sensor, tasks = make_total_sensor(
-        release=RELEASE, value=2.5, total=10.0, last_release=RELEASE - timedelta(hours=1)
-    )
-
-    sensor._count_new_release()
-
-    assert sensor.native_value == approx(12.5)
-    assert sensor._last_release == RELEASE
-    assert tasks == []
-
-
-async def test_same_release_is_counted_once(make_total_sensor):
-    sensor, _ = make_total_sensor(
-        release=RELEASE, value=2.5, total=10.0, last_release=RELEASE - timedelta(hours=1)
-    )
-
-    for _ in range(3):
-        sensor._count_new_release()
-
-    assert sensor.native_value == approx(12.5)
-
-
-async def test_equal_consecutive_values_are_both_counted(make_total_sensor):
-    """Keyed on the release, not on the value changing."""
-    sensor, _ = make_total_sensor(
-        release=RELEASE, value=0.4, total=0.0, last_release=RELEASE - timedelta(hours=1)
-    )
-    sensor._count_new_release()
-
-    sensor.coordinator.curr_release = RELEASE + timedelta(hours=1)
-    sensor._count_new_release()
-
-    assert sensor.native_value == approx(0.8)
-
-
-async def test_unusable_reading_is_skipped_but_marked_counted(make_total_sensor):
-    sensor, _ = make_total_sensor(
-        release=RELEASE,
-        value=float("nan"),
-        total=10.0,
-        last_release=RELEASE - timedelta(hours=1),
-    )
-
-    sensor._count_new_release()
-
-    assert sensor.native_value == approx(10.0)
-    assert sensor._last_release == RELEASE
-
-
-async def test_gap_starts_a_backfill_of_the_missed_releases(make_total_sensor):
-    sensor, tasks = make_total_sensor(
-        release=RELEASE, value=2.5, total=10.0, last_release=RELEASE - timedelta(hours=3)
-    )
-
-    sensor._count_new_release()
-
-    # The current release is counted at once; the two missed ones go to the task.
-    assert sensor.native_value == approx(12.5)
-    assert sensor._pending == [RELEASE - timedelta(hours=h) for h in (2, 1)]
-    assert len(tasks) == 1
-    _close(tasks)
-
-
-async def test_release_overlapping_an_old_grid_total_is_not_counted(make_total_sensor):
-    """Upgraded from RW's HH:50 grid: 11:00 overlaps 10:50, 12:00 does not."""
-    old = datetime(2026, 7, 3, 10, 50, tzinfo=UTC)
-    sensor, tasks = make_total_sensor(release=RELEASE, value=2.5)
-    sensor._restore(PrecipitationTotalExtraData(total=10.0, last_release=old))
-
-    # Restored onto the new grid: 11:00 stands for it, so it is not counted.
-    assert sensor._last_release == RELEASE
-    sensor._count_new_release()
-
-    assert sensor.native_value == approx(10.0)
-    assert sensor._last_release == RELEASE
-
-    sensor.coordinator.curr_release = RELEASE + timedelta(hours=1)
-    sensor._count_new_release()
-
-    assert sensor.native_value == approx(12.5)
-    assert sensor._last_release == RELEASE + timedelta(hours=1)
-    assert tasks == []
-
-
-@pytest.mark.asyncio
-async def test_backfill_keeps_a_failed_release_pending(make_total_sensor):
-    """A failed fetch is not lost: it stays on the list for the next round."""
-    missed = [RELEASE - timedelta(hours=2), RELEASE - timedelta(hours=1)]
-    sensor, tasks = make_total_sensor(total=10.0, last_release=RELEASE, pending=missed)
-    sensor.coordinator.async_fetch_release = AsyncMock(
-        side_effect=[OSError("not there yet"), CoordinatorData({"amount": 1.5}, {})]
-    )
-
-    sensor._start_backfill()  # what a restart does
-    assert len(tasks) == 1
-    await tasks[0]
-
-    assert sensor.native_value == approx(11.5)
-    fetched = sensor.coordinator.async_fetch_release.call_args_list
-    assert [c.args[0] for c in fetched] == missed
-    assert sensor._pending == [missed[0]]
-    assert sensor._backfilling is False
-    # Stored with the total, so a restart keeps it too.
-    assert sensor.extra_restore_state_data.pending == [missed[0]]
-
-
-@pytest.mark.asyncio
-async def test_failed_release_is_retried_with_the_next_release(make_total_sensor):
-    sensor, tasks = make_total_sensor(
-        release=RELEASE,
-        value=2.5,
-        total=10.0,
-        last_release=RELEASE - timedelta(hours=1),
-        pending=[RELEASE - timedelta(hours=3)],
-    )
-
-    sensor._count_new_release()
-
-    assert sensor._pending == [RELEASE - timedelta(hours=3)]
-    assert len(tasks) == 1
-    await tasks[0]
-    assert sensor.native_value == approx(12.5 + 1.0)
-    assert sensor._pending == []
-
-
-@pytest.mark.asyncio
-async def test_release_without_data_leaves_the_list_and_adds_nothing(make_total_sensor):
-    """A file DWD serves without data for the cell is done, not retried."""
-    sensor, tasks = make_total_sensor(
-        total=10.0, last_release=RELEASE, pending=[RELEASE - timedelta(hours=1)]
-    )
-    sensor.coordinator.async_fetch_release = AsyncMock(
-        return_value=CoordinatorData({"amount": None}, {})
-    )
-
-    sensor._start_backfill()
-    await tasks[0]
-
-    assert sensor.native_value == approx(10.0)
-    assert sensor._pending == []
-
-
-async def test_only_one_backfill_runs_at_a_time(make_total_sensor):
-    sensor, tasks = make_total_sensor(
-        release=RELEASE, value=0.0, total=0.0, last_release=RELEASE - timedelta(hours=3)
-    )
-    sensor._count_new_release()
-    sensor.coordinator.curr_release = RELEASE + timedelta(hours=2)
-    sensor._count_new_release()
-
-    # The second gap joins the list the running round works through.
-    assert len(tasks) == 1
-    assert sensor._pending == [
-        RELEASE - timedelta(hours=2),
-        RELEASE - timedelta(hours=1),
-        RELEASE + timedelta(hours=1),
-    ]
-    _close(tasks)
-
-
-async def test_pending_too_old_to_fetch_is_given_up(make_total_sensor, caplog):
-    sensor, tasks = make_total_sensor(
-        release=RELEASE,
-        value=0.0,
-        total=0.0,
-        last_release=RELEASE - timedelta(hours=1),
-        pending=[RELEASE - timedelta(hours=49), RELEASE - timedelta(hours=2)],
-    )
-
-    sensor._count_new_release()
-
-    assert sensor._pending == [RELEASE - timedelta(hours=2)]
-    assert "1 missed DWD release(s)" in caplog.text
-    _close(tasks)
+    coordinator.curr_release = RELEASE
+    coordinator.data = CoordinatorData({"amount": 2.5}, {})
+    sensor._count()
+    assert sensor.native_value == 0.0
+    assert sensor.available
+    assert sensor.extra_state_attributes == {"counted_until": RELEASE.isoformat()}
+    assert sensor.extra_restore_state_data == PrecipitationTotalExtraData(0.0, RELEASE)
 
 
 # --- end to end ---------------------------------------------------------------

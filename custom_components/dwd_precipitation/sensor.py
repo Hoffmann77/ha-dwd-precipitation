@@ -61,9 +61,7 @@ from .radar.rain_events import NO_EVENT, ONGOING, UPCOMING, VIEW_KEYS, overall_s
 from .radar import rain_warning
 from .precipitation_total import (
     PrecipitationTotalExtraData,
-    counted_on_grid,
-    countable,
-    missed_releases,
+    RunningTotal,
     split_fetchable,
 )
 
@@ -669,15 +667,9 @@ class RainWarningStatusSensor(RainWarningEntity, SensorEntity):
 class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity):
     """Running total of a RADOLAN accumulation product, one release at a time.
 
-    Counts every release once, keyed on its timestamp (see precipitation_total).
-    The first release seen after setup only sets the starting point: its window
-    predates the sensor, so the total starts at 0. After a gap -- Home Assistant
-    was down, or DWD failed for longer than a release -- the missed releases go
-    on a pending list that is stored with the total, and are fetched in the
-    background and added as they arrive. A release leaves the list only once it
-    is added, so neither a restart nor a failed fetch loses it: what is left is
-    tried again at startup and with every new release, until it is too old for
-    OpenData to still serve.
+    Shows a RunningTotal (precipitation_total.py), which does the counting:
+    the sensor hands it the coordinator's releases, and stores and restores it
+    with the entity's state.
 
     """
 
@@ -692,18 +684,16 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
 
         ``coordinator`` is the product it counts (RW or sf_2350),
         ``description`` names it and says how many missed releases OpenData
-        still keeps. The total starts at the first release seen, and missed
-        releases wait on the pending list.
+        still keeps.
 
         """
         super().__init__(coordinator, description)
-        # A counted release always has a total: _last_release is set only
-        # together with _total (async_added_to_hass keeps that for a damaged
-        # restore payload too).
-        self._total: float | None = None
-        self._last_release: datetime | None = None
-        self._pending: list[datetime] = []
-        self._backfilling = False
+        self._sum = RunningTotal(
+            coordinator,
+            description.max_backfill,
+            label=lambda: self.entity_id,
+            changed=lambda: self.async_write_ha_state(),
+        )
 
     @property
     def available(self) -> bool:
@@ -714,7 +704,7 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         missed releases are added once they can be fetched.
 
         """
-        return self._total is not None
+        return self._sum.total is not None
 
     @property
     def native_value(self) -> float | None:
@@ -724,7 +714,8 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         None until the first release is counted.
 
         """
-        return None if self._total is None else round(self._total, 2)
+        total = self._sum.total
+        return None if total is None else round(total, 2)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -734,7 +725,7 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         counted, which is the end of its window.
 
         """
-        return {"counted_until": iso(self._last_release)}
+        return {"counted_until": iso(self._sum.last_release)}
 
     @property
     def extra_restore_state_data(self) -> PrecipitationTotalExtraData:
@@ -744,11 +735,7 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         start (see async_added_to_hass).
 
         """
-        return PrecipitationTotalExtraData(
-            total=self._total,
-            last_release=self._last_release,
-            pending=list(self._pending),
-        )
+        return self._sum.as_stored()
 
     @callback
     def async_entity_id_changed(self, old_entity_id: str) -> None:
@@ -766,7 +753,7 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
     async def async_added_to_hass(self) -> None:
         """Restore the total and count whatever was released in the meantime.
 
-        Called by Home Assistant when the entity is added, after the
+        Called by Home Assistant when the entity is added, normally after the
         coordinator's first refresh. The stored total is restored, the current
         release counted, releases missed while Home Assistant was down go on
         the pending list, and the backfill a restart interrupted resumes.
@@ -775,28 +762,19 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         await super().async_added_to_hass()
 
         if (restored := await self.async_get_last_extra_data()) is not None:
-            self._restore(PrecipitationTotalExtraData.from_dict(restored.as_dict()))
+            self._sum.restore(PrecipitationTotalExtraData.from_dict(restored.as_dict()))
 
-        # coordinator.data is already populated by the first refresh.
-        self._count_new_release()
+        # The first refresh has usually fetched a release already.
+        self._count()
         # Resume a backfill a restart interrupted, even with no new release.
-        self._start_backfill()
+        self._sum.start_backfill()
 
-    def _restore(self, data: PrecipitationTotalExtraData) -> None:
-        """Adopt a restored total, on the product's current release grid.
-
-        Takes the total, the newest release counted and the pending list. A
-        total stored by an older version may sit off the grid (RW at :50); it
-        is mapped onto it once (see counted_on_grid). Without a counted
-        release, counting starts over from the next release.
-
-        """
-        self._total = data.total
-        if data.total is None or data.last_release is None:
-            return  # Without a total, nothing was counted: start over.
-
-        self._last_release = counted_on_grid(self.coordinator.schedule.grid, data.last_release)
-        self._pending = data.pending
+    @callback
+    def _count(self) -> None:
+        """Hand the coordinator's current release to the total, if it has one."""
+        release, cdata = self.coordinator.curr_release, self.coordinator.data
+        if release is not None and cdata is not None:
+            self._sum.on_release(release, cdata.data.get(KEY_AMOUNT))
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -806,144 +784,8 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         brought nothing new.
 
         """
-        self._count_new_release()
+        self._count()
         super()._handle_coordinator_update()
-
-    @callback
-    def _count_new_release(self) -> None:
-        """Add the coordinator's release to the total if it is a new one.
-
-        Keyed on the release time, so a release seen twice is counted once. The
-        first one only fixes the starting point, since its window began before
-        the sensor existed. Releases missed since the last one counted go on
-        the pending list, and a backfill is started.
-
-        """
-        release = self.coordinator.curr_release
-        cdata = self.coordinator.data
-        if release is None or cdata is None:
-            return
-
-        if self._last_release is not None and release <= self._last_release:
-            return
-
-        if self._last_release is None:
-            # First release ever seen: it fixes the starting point only.
-            self._total = self._total or 0.0
-            self._last_release = release
-            return
-
-        missed, lost = missed_releases(
-            self.coordinator.schedule.grid,
-            self._last_release,
-            release,
-            self.entity_description.max_backfill,
-        )
-        if lost:
-            _LOGGER.info(
-                "%s: the DWD releases from %s to %s were missed and are too old "
-                "to fetch now, so the total leaves them out",
-                self.entity_id,
-                lost[0].isoformat(),
-                lost[1].isoformat(),
-            )
-
-        if (value := countable(cdata.data.get(KEY_AMOUNT))) is not None:
-            self._total = (self._total or 0.0) + value
-        self._last_release = release
-        self._pending = sorted(set(self._pending) | set(missed))
-
-        # A new release means DWD is serving again: retry what is missing.
-        self._start_backfill()
-
-    @callback
-    def _start_backfill(self) -> None:
-        """Give up on releases too old to fetch, and fetch the rest.
-
-        Pending releases OpenData no longer keeps are dropped and logged once.
-        The rest are fetched in a background task, one round at a time; a round
-        already running picks up what joined.
-
-        """
-        if self._last_release is None:
-            return
-
-        self._pending, gone = split_fetchable(
-            self.coordinator.schedule.grid,
-            self._pending,
-            self._last_release,
-            self.entity_description.max_backfill,
-        )
-        if gone:
-            _LOGGER.info(
-                "%s: %s missed DWD release(s) from %s to %s could not be "
-                "fetched while DWD still served them, so the total leaves "
-                "them out",
-                self.entity_id,
-                len(gone),
-                gone[0].isoformat(),
-                gone[-1].isoformat(),
-            )
-
-        if not self._pending or self._backfilling:
-            return
-
-        self._backfilling = True
-        self.coordinator.config_entry.async_create_background_task(
-            self.hass,
-            self._async_backfill(),
-            f"{self.entity_id} backfill",
-        )
-
-    async def _async_backfill(self) -> None:
-        """Fetch the pending releases, oldest first, and add them to the total.
-
-        Each is tried once per round, including any that join the list while
-        the round runs. A release leaves the list only once it is fetched; a
-        failure stays for the next round, which the next new release starts.
-        The state is written once per round.
-
-        """
-        tried: set[datetime] = set()
-        failed = 0
-        added = False
-        try:
-            while todo := [r for r in self._pending if r not in tried]:
-                release = todo[0]
-                tried.add(release)
-                try:
-                    fetched = await self.coordinator.async_fetch_release(release)
-                    value = fetched.data.get(KEY_AMOUNT)
-                except Exception as err:  # noqa: BLE001 - retried next round
-                    _LOGGER.debug(
-                        "%s: could not backfill %s: %s",
-                        self.entity_id,
-                        release.isoformat(),
-                        err,
-                    )
-                    failed += 1
-                    continue
-
-                if release not in self._pending:
-                    continue  # given up on while it was being fetched
-                self._pending.remove(release)
-                if (mm := countable(value)) is not None:
-                    self._total = (self._total or 0.0) + mm
-                    added = True
-        finally:
-            self._backfilling = False
-            # One state write per round, not one per release: a restart after
-            # two days down backfills 47 releases.
-            if added:
-                self.async_write_ha_state()
-
-        if failed:
-            _LOGGER.debug(
-                "%s: %s missed DWD release(s) could not be fetched yet; they "
-                "are retried with the next release",
-                self.entity_id,
-                failed,
-            )
 
 
 # Where each dry-streak source keeps its past-hour total.

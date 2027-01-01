@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import random
 from abc import ABC, abstractmethod
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
@@ -650,6 +652,18 @@ class BaseProductUpdateCoordinator(DataUpdateCoordinator[CoordinatorData], ABC):
         """
         data, metadata = await self._fetch_and_parse(release)
         return CoordinatorData(data, metadata)
+
+    @callback
+    def async_run_in_background(
+        self, work: Coroutine[Any, Any, None], name: str
+    ) -> asyncio.Task[None]:
+        """Run ``work`` as a task of the config entry, and return the task.
+
+        For fetching past releases: Home Assistant does not wait for it at
+        startup, and cancels it when the entry unloads.
+
+        """
+        return self.config_entry.async_create_background_task(self.hass, work, name)
 
     # ------------------------------------------------------------------
     # Template method — do not override in subclasses
