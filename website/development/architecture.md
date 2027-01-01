@@ -20,12 +20,13 @@ rules, and the [ADRs](/development/adr) the reasoning behind them.
 | `dry_streak.py`, `precipitation_total.py` | Pure logic of the dry streak and the running totals |
 | `rain_events_tracker.py` | The rain events of one entry in Home Assistant: store, background fill, save policy |
 | `release_grid.py` | `ReleaseGrid`: a product's release times on its own clock |
+| `release_schedule.py` | `ReleaseSchedule`: the grid plus the publication delay and the grace period: which release is due, when to fetch it, when a value is too old |
 | `config_flow.py`, `options.py` | Setup and options form, and the rain-warning subentry flow; `DwdOptions`, the options as one typed snapshot, and `rain_warning_rule()` for a warning's data |
 | `utils.py` | The HTTP helper, a per-entry download cache, a failure latch |
 | `radar/` | The Home-Assistant-free core: ODIM_H5 readers, the grid, range reads of tar archives, nowcast, rain-event and rain-warning logic |
 
-`radar/` and `release_grid.py` import nothing from Home Assistant, so the
-parser and reference test tiers can test them without it.
+`radar/`, `release_grid.py` and `release_schedule.py` import nothing from Home
+Assistant, so they can be tested with plain dates and files.
 
 ## Data flow
 
@@ -53,8 +54,8 @@ check rely on it. Whatever adopting a release should also do goes into
 
 ## Release timing
 
-Every release computation goes through the coordinator's `ReleaseGrid`, on
-the product's own clock: UTC for most products, Home Assistant's local zone
+Every release computation goes through the coordinator's `ReleaseSchedule`.
+Its `ReleaseGrid` runs on the product's own clock: UTC for most products, Home Assistant's local zone
 for the daily `sf_2350`, whose releases are 23 or 25 hours apart on
 daylight-saving changeover days.
 

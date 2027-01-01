@@ -21,12 +21,14 @@ dahinter.
 | `dry_streak.py`, `precipitation_total.py` | Reine Logik des Trockenzählers und der laufenden Summen |
 | `rain_events_tracker.py` | Die Regenereignisse eines Konfigurationseintrags in Home Assistant: Speicher, Nachfüllen im Hintergrund, Speicherstrategie |
 | `release_grid.py` | `ReleaseGrid`: die Veröffentlichungstermine eines Produkts auf seiner eigenen Uhr |
+| `release_schedule.py` | `ReleaseSchedule`: das Raster plus Verzögerung und Karenzzeit: welche Veröffentlichung fällig ist, wann sie abgerufen wird, wann ein Wert zu alt ist |
 | `config_flow.py`, `options.py` | Einrichtungs- und Optionsformular und der Ablauf der Regenwarnungen als Untereinträge; `DwdOptions`, die Optionen als ein typisierter Schnappschuss, und `rain_warning_rule()` für die Daten einer Warnung |
 | `utils.py` | Der HTTP-Helfer, ein Download-Cache pro Konfigurationseintrag, ein Fehler-Latch |
 | `radar/` | Der Kern ohne Home Assistant: ODIM_H5-Leser, das Gitter, Range-Anfragen auf Tar-Archive, Nowcast-, Regenereignis- und Regenwarnungs-Logik |
 
-`radar/` und `release_grid.py` importieren nichts aus Home Assistant, sodass
-die Teststufen parser und reference sie ohne Home Assistant testen können.
+`radar/`, `release_grid.py` und `release_schedule.py` importieren nichts aus
+Home Assistant, sodass sie sich mit einfachen Zeitpunkten und Dateien testen
+lassen.
 
 ## Datenfluss {#data-flow}
 
@@ -57,7 +59,7 @@ in `_async_on_new_release`, das nie eine Ausnahme wirft.
 
 ## Veröffentlichungszeitpunkte {#release-timing}
 
-Jede Berechnung von Veröffentlichungen läuft über das `ReleaseGrid` des
+Jede Berechnung von Veröffentlichungen läuft über den `ReleaseSchedule` des
 Coordinators, auf der eigenen Uhr des Produkts: UTC für die meisten Produkte,
 die lokale Zeitzone von Home Assistant für das tägliche `sf_2350`, dessen
 Veröffentlichungen an den Tagen der Zeitumstellung 23 oder 25 Stunden

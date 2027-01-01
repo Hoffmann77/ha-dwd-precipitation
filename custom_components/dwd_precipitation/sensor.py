@@ -600,8 +600,7 @@ class HourlyHistorySensor(DwdCoordinatorEntity, SensorEntity):
 
     def _latest(self) -> datetime:
         """Return the end of the newest RW hour that is due now."""
-        rw = self.coordinator
-        return rw.grid.at_or_before(dt_util.utcnow() - rw.release_delay)
+        return self.coordinator.schedule.latest_due(dt_util.utcnow())
 
     @property
     def native_value(self) -> datetime | None:
@@ -796,7 +795,7 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
         if data.total is None or data.last_release is None:
             return  # Without a total, nothing was counted: start over.
 
-        self._last_release = counted_on_grid(self.coordinator.grid, data.last_release)
+        self._last_release = counted_on_grid(self.coordinator.schedule.grid, data.last_release)
         self._pending = data.pending
 
     @callback
@@ -835,7 +834,7 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
             return
 
         missed, lost = missed_releases(
-            self.coordinator.grid,
+            self.coordinator.schedule.grid,
             self._last_release,
             release,
             self.entity_description.max_backfill,
@@ -870,7 +869,7 @@ class PrecipitationTotalSensor(DwdCoordinatorEntity, RestoreEntity, SensorEntity
             return
 
         self._pending, gone = split_fetchable(
-            self.coordinator.grid,
+            self.coordinator.schedule.grid,
             self._pending,
             self._last_release,
             self.entity_description.max_backfill,
@@ -1098,7 +1097,7 @@ class TimespanWithoutPrecipitationSensor(
             return False
 
         if self._watched_until is not None and self._hourly is not None:
-            gap = unwatched_hours(self._hourly.grid, self._watched_until, end)
+            gap = unwatched_hours(self._hourly.schedule.grid, self._watched_until, end)
             self._gap_hours = sorted(set(self._gap_hours) | set(gap))
         self._watched_until = end
 
@@ -1116,9 +1115,9 @@ class TimespanWithoutPrecipitationSensor(
         if rw is None or not self._gap_hours or self._filling:
             return
 
-        latest = rw.grid.at_or_before(dt_util.utcnow() - rw.release_delay)
+        latest = rw.schedule.latest_due(dt_util.utcnow())
         self._gap_hours, gone = split_fetchable(
-            rw.grid, self._gap_hours, latest, RW_KEPT
+            rw.schedule.grid, self._gap_hours, latest, RW_KEPT
         )
         if gone:
             _LOGGER.info(

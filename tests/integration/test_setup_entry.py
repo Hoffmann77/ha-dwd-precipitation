@@ -330,11 +330,11 @@ async def test_local_time_product_is_scheduled_in_local_time(
     # which carries this entry's fetch jitter, so read it off the coordinator
     # rather than restating a second here.
     assert local_track.call_count == 1
-    assert local_track.call_args.kwargs == coordinators["sf_2350"].track_time_change_args[0]
+    assert local_track.call_args.kwargs == coordinators["sf_2350"].schedule.fetch_times()[0]
 
     # Everything else stays on UTC.
     assert utc_track.call_count == sum(
-        len(c.track_time_change_args)
+        len(c.schedule.fetch_times())
         for c in coordinators.values()
         if not c.USE_LOCAL_TIME
     )

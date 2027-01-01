@@ -3,7 +3,7 @@
 
 Each DWD product declares a ``RELEASE_DELAY`` — how long after the nominal
 product time a file is expected to appear on OpenData. The coordinator waits
-exactly that long before fetching (``_get_latest_release``), so if DWD's real
+exactly that long before fetching (``ReleaseSchedule.latest_due``), so if DWD's real
 publication lag drifts away from the configured value the integration either
 polls too early (repeated 404 + fast-poll churn) or too late (needlessly stale
 sensors).

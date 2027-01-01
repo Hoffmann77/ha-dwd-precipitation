@@ -63,6 +63,8 @@ save_deadline.py      SaveDeadline: the fixed idle-save time an entry's
 release_grid.py       ReleaseGrid: a product's release times on its own
                       clock (see "Release timing"). HA-free, no relative
                       imports: the parser and live tiers import it as is.
+release_schedule.py   ReleaseSchedule: the grid plus delay and grace: which
+                      release is due, when to fetch, when a value is stale.
 radar/                The HA-free core: parsers and pure domain logic (no
                       heavy external deps). Its modules import each other
                       relatively, which works both inside HA and in the
@@ -94,7 +96,7 @@ radar/                The HA-free core: parsers and pure domain logic (no
 One coordinator per product, each on its own schedule — there is no shared
 poll loop.
 
-1. A time-change tracker (`track_time_change_args`) fires at the product's
+1. A time-change tracker (`schedule.fetch_times()`) fires at the product's
    release time and calls `coordinator.async_refresh()`
 2. `_async_update_data()` computes `latest_release`, and returns the cached
    payload untouched if that release was already fetched
@@ -139,7 +141,7 @@ that from turning into noise:
   fetch on the same second and, after a shared DWD outage, retry in lockstep
   forever. Each coordinator takes a whole-second `_fetch_jitter` in
   `[0, MAX_FETCH_JITTER]` (30 s) from `fetch_jitter_for(entry_id, product_key)`
-  and exposes `release_delay = RELEASE_DELAY + _fetch_jitter`. That offset is
+  and puts it in its schedule: `schedule.delay = RELEASE_DELAY + _fetch_jitter`. That offset is
   *derived*, not drawn, so an install keeps it across restarts and reloads: the
   schedule in a user's log is the one they saw last week, and changing an
   unrelated option does not move their fetch times. It is a sha256 digest
@@ -152,17 +154,17 @@ that from turning into noise:
 
   The fetch jitter belongs in the *delay*, not in a sleep before the request.
   The schedule, the release lookup and the staleness deadline are all derived
-  from `release_delay`, so adding it there shifts them together and the margin
+  from `schedule.delay`, so adding it there shifts them together and the margin
   between the fetch grid and the deadline is untouched — a test asserts the
   margin is identical for every jitter value. Delaying the fetch on its own
   would eat that margin instead, and the tightest one is only 60 s. The offset
-  is whole seconds because `track_time_change_args` is built from a whole-second
+  is whole seconds because `fetch_times()` is built from a whole-second
   grid, and never negative, so a fetch is never earlier than the calibrated
   publication lag. `RELEASE_DELAY` stays the pristine class constant that
   `scripts/check_release_delay.py` checks.
 
 - **Staleness is a deadline on the overdue release, not an age limit on the
-  cached one.** `_stale_deadline()` starts its clock when the release *after*
+  cached one.** `schedule.stale_at(release)` starts its clock when the release *after*
   the cached one should have been on OpenData, and runs for
   `OVERDUE_GRACE` — so the tolerance answers "how long do we go on trying
   for a release that is already due", a property of the retrying rather than of
@@ -194,7 +196,7 @@ that from turning into noise:
   just as promptly as the 5-minute ones, because the question is how long DWD is
   given to publish, not how stale the value is allowed to be.
 
-  The coordinator's `grid` (`ReleaseGrid`, see "Release timing") walks the
+  The schedule's `grid` (`ReleaseGrid`, see "Release timing") walks the
   release grid in the product's *own* time
   reference. `sf_2350` is `USE_LOCAL_TIME`, so its releases are 23 or 25 hours
   apart on DST changeover days; adding `RELEASE_INTERVAL` to a UTC timestamp
@@ -202,7 +204,7 @@ that from turning into noise:
 
   For the same reason `async_track_releases()` registers a `USE_LOCAL_TIME`
   product with `async_track_time_change` rather than
-  `async_track_utc_time_change`: `track_time_change_args` describes the
+  `async_track_utc_time_change`: `fetch_times()` describes the
   product's own grid. The registration lives on the coordinator rather than in
   `async_setup_entry` because the grid and the clock it is read in are one
   decision (ADR 0007: registering `sf_2350` in UTC fetched it hours late).
@@ -371,13 +373,17 @@ once released, since renaming one orphans the user's entity.
 
 ## Release timing
 
-Every release computation goes through the coordinator's `grid`, a
+Every release computation goes through the coordinator's `schedule`, a
+`ReleaseSchedule(grid, delay, grace)` built on each use (so a change of HA's
+time zone applies). It is the one place the delay and the grace are applied:
+`latest_due(now)`, `stale_at(release)`, `fetch_times()`; never combine the grid
+and the delay by hand. Its `grid` is a
 `ReleaseGrid(RELEASE_INTERVAL, RELEASE_OFFSET, tz)` on the product's own clock
 (HA's local zone for `USE_LOCAL_TIME`, else UTC): `at_or_before`,
-`next_after`, `previous`, `back`, `walk`. `_get_latest_release()` is the
+`next_after`, `previous`, `back`, `walk`. `schedule.latest_due(now)` is the
 most-recent release that is ours to fetch:
 ```
-latest = grid.at_or_before(now - release_delay)
+latest = grid.at_or_before(now - delay)          (now in UTC)
        = floor((now - RELEASE_DELAY - jitter - RELEASE_OFFSET) / RELEASE_INTERVAL)
          * RELEASE_INTERVAL + RELEASE_OFFSET      (on the grid's wall clock)
 ```
@@ -890,7 +896,7 @@ keeps, for blueprints that sum rain over many hours (ADR 0014):
   failures) and the next release retries. The fill downloads through
   `_async_fetch_hour`, past the lookup.
 - **View.** The window ends at the newest RW hour *due*
-  (`grid.at_or_before(now - release_delay)`), so a late hour shows in
+  (`schedule.latest_due(now)`), so a late hour shows in
   `missing` instead of vanishing. `hours` maps each held hour's end to its mm
   (`None`: no data for the cell); `missing` lists the rest; `hours_kept`.
   The state is the newest hour held. Always available: the hours held stay
