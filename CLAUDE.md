@@ -347,6 +347,15 @@ walk never goes further back than the window however long the outage: a gap
 older than it is logged once (INFO) and left out, as is a pending entry that
 aged out. The state is written once per round.
 
+`Peak intensity next 60 min` / `next 60–120 min` drop the `Precipitation` head
+noun on purpose: they are mm/h rather than mm, and the shorter head stops them
+reading as near-duplicates of `Precipitation next 60 min` / `next 60–120 min`
+in the entity list.
+
+Entity `key`s are separate from names: they are the unique-id suffix, stay
+product-prefixed (`radvor_*` / `radolan_*` / `hymecng_*`), and must not change
+once released, since renaming one orphans the user's entity.
+
 ## Missed releases
 
 The totals, the dry streak and the hourly history fetch what they missed
@@ -369,15 +378,6 @@ must survive a restart. The rules are the same for all:
 
 The rain-events fill is not one of them: it has a time budget and a fixed
 order across three kinds of data.
-
-`Peak intensity next 60 min` / `next 60–120 min` drop the `Precipitation` head
-noun on purpose: they are mm/h rather than mm, and the shorter head stops them
-reading as near-duplicates of `Precipitation next 60 min` / `next 60–120 min`
-in the entity list.
-
-Entity `key`s are separate from names: they are the unique-id suffix, stay
-product-prefixed (`radvor_*` / `radolan_*` / `hymecng_*`), and must not change
-once released, since renaming one orphans the user's entity.
 
 ## Adding a new DWD product
 
@@ -828,6 +828,7 @@ The owner keeps its data, its validation, and the decision what is urgent. The
 totals and the dry streak use HA's restore data instead.
 
 ## Rain events
+
 The `Rain events` sensor (`sensor.<device>_rain_events`, key
 `radvor_rv_rain_events`) publishes the tracker's view (schema 1) as its
 attributes, a contract with blueprints: field names and semantics in the
@@ -894,7 +895,7 @@ releases of RV and HymecNG, which do not know about it.
   A release without data for the cell is recorded as such and not refetched.
   The order is load-bearing: updating first and recomputing after the fill
   can swap event ids and lose `forecast_at_onset` when it rained during a
-  downtime. Since setup waits for RV's first refresh, a release with steps
+  downtime. Since setup waits for RV's first refresh (up to 8 s), a release with steps
   to fill hands fill + update + publish to an entry background task
   (`_async_fill_and_track`), and the sensor keeps the view it showed before
   (none right after a restart). Later releases queue behind a running round,
