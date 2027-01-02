@@ -126,7 +126,7 @@ async def _start(hass, entry, source=SOURCE_USER, subentry_id=None):
 
 
 async def test_the_flow_creates_a_warning(make_entry, hass: HomeAssistant) -> None:
-    entry = make_entry()
+    entry = make_entry(minor_version=2)
 
     result = await _start(hass, entry)
     assert result["type"] is FlowResultType.FORM
@@ -146,7 +146,7 @@ async def test_the_flow_creates_a_warning(make_entry, hass: HomeAssistant) -> No
 
 
 async def test_the_flow_preselects_the_defaults(make_entry, hass: HomeAssistant) -> None:
-    result = await _start(hass, make_entry())
+    result = await _start(hass, make_entry(minor_version=2))
 
     defaults = {
         str(key): key.default() for key in result["data_schema"].schema if callable(key.default)
@@ -160,7 +160,7 @@ async def test_the_flow_preselects_the_defaults(make_entry, hass: HomeAssistant)
 )
 async def test_the_flow_rejects_a_bad_name(make_entry, hass: HomeAssistant, name, error) -> None:
     """Names are compared as entity ids would see them."""
-    entry = make_entry(subentries_data=[_warning(LAUNDRY, "Laundry")])
+    entry = make_entry(minor_version=2, subentries_data=[_warning(LAUNDRY, "Laundry")])
 
     result = await _start(hass, entry)
     result = await hass.config_entries.subentries.async_configure(
@@ -175,7 +175,7 @@ async def test_the_flow_rejects_a_bad_name(make_entry, hass: HomeAssistant, name
 async def test_reconfigure_changes_the_name_and_clears_a_minimum(
     make_entry, hass: HomeAssistant
 ) -> None:
-    entry = make_entry(subentries_data=[_warning(LAUNDRY, "Laundry", min_mm=2.0)])
+    entry = make_entry(minor_version=2, subentries_data=[_warning(LAUNDRY, "Laundry", min_mm=2.0)])
 
     result = await _start(hass, entry, SOURCE_RECONFIGURE, LAUNDRY)
     assert result["step_id"] == "reconfigure"
@@ -199,7 +199,8 @@ async def test_reconfigure_changes_the_name_and_clears_a_minimum(
 
 async def test_reconfigure_may_keep_its_own_name(make_entry, hass: HomeAssistant) -> None:
     entry = make_entry(
-        subentries_data=[_warning(LAUNDRY, "Laundry"), _warning(WINDOWS, "Windows")]
+        minor_version=2,
+        subentries_data=[_warning(LAUNDRY, "Laundry"), _warning(WINDOWS, "Windows")],
     )
 
     result = await _start(hass, entry, SOURCE_RECONFIGURE, LAUNDRY)
