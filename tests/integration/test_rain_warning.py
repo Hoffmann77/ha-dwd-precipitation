@@ -313,10 +313,10 @@ async def test_a_warning_runs_the_tracker_without_the_rain_events_sensor(
 ) -> None:
     entry = await _set_up(hass, make_entry, [_warning(LAUNDRY, "Laundry")], view=_view(40))
 
-    coordinators = entry.runtime_data.coordinators
-    assert coordinators["rv"].rain_tracker is not None
+    tracker = entry.runtime_data.rain_tracker
+    assert tracker is not None
     # The warnings get the measured type too: HymecNG feeds the same tracker.
-    assert coordinators["hymecng"]._rain_tracker is coordinators["rv"].rain_tracker
+    assert "snow" in tracker.state.types.values()
     assert (
         er.async_get(hass).async_get_entity_id(
             "sensor", DOMAIN, f"{entry.entry_id}_radvor_rv_rain_events"
@@ -339,7 +339,7 @@ async def test_a_warning_keeps_the_tracker_store(make_entry, hass: HomeAssistant
         hass.config_entries.async_remove_subentry(entry, LAUNDRY)
         await hass.async_block_till_done()
 
-    assert entry.runtime_data.coordinators["rv"]._rain_tracker is None
+    assert entry.runtime_data.rain_tracker is None
     assert key not in hass_storage
 
 

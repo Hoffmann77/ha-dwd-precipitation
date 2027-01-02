@@ -8,8 +8,24 @@ Jede Version ist in den
 beschrieben. Diese Seite behandelt die Änderungen, die deine Aufmerksamkeit
 brauchen oder die dich sonst überraschen könnten.
 
-## 2026.12.0 {#2026120}
+## 2027.1.0 {#202710}
 
+### Home Assistant wartet nicht mehr auf einen langsamen Download {#home-assistant-no-longer-waits-for-a-slow-download}
+
+Bei einer langsamen Verbindung zum Server des DWD konnte der Download der
+ersten Dateien den Start von Home Assistant um Minuten aufhalten. Die
+Integration wartet jetzt höchstens 8 Sekunden darauf. Was länger dauert, meist
+die Vorhersage aus RV, wird im Hintergrund heruntergeladen, und seine Sensoren
+sind bis dahin `unavailable` („Nicht verfügbar“). Bei einer normalen Verbindung
+ändert sich nichts. Siehe
+[Nach einem Neustart](../how-it-works/availability.md#after-a-restart).
+
+### Verpasste Stunden: Eine fehlende Datei hält die anderen nicht mehr auf {#missed-hours-one-missing-file-no-longer-blocks-the-others}
+
+`Zeitraum ohne Niederschlag` holt verpasste Stunden nach. Hatte der DWD eine
+davon nie veröffentlicht, wurden die Stunden davor nicht geprüft, und Regen in
+ihnen setzte den Zähler nicht zurück. Jetzt bleibt nur die fehlende Stunde
+außen vor.
 ### Neu: Stündlicher Niederschlagsverlauf {#new-hourly-precipitation-history}
 
 **Stündlicher Niederschlagsverlauf**, einzuschalten mit der Option *Sensor

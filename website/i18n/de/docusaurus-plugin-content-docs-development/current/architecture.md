@@ -18,15 +18,20 @@ dahinter.
 | `products.py` | Eine Coordinator-Unterklasse pro DWD-Produkt: URL, Abruf, Parsen, Gitterzellen-Suche |
 | `entity.py` | `DwdCoordinatorEntity`, die Basis jeder Entität: Unique ID, Gerät, Verfügbarkeit, der Beschreibungsmechanismus |
 | `sensor.py`, `binary_sensor.py` | Die Entitätsbeschreibungen und die besonderen Sensoren (Summen, Trockenzähler, Regenereignisse, Regenwarnungen) |
-| `dry_streak.py`, `precipitation_total.py` | Reine Logik des Trockenzählers und der laufenden Summen |
-| `rain_events_tracker.py` | Die Regenereignisse eines Konfigurationseintrags in Home Assistant: Speicher, Nachfüllen im Hintergrund, Speicherstrategie |
+| `dry_streak.py`, `precipitation_total.py` | `DryStreak` und `RunningTotal`: was die beiden Sensoren zwischen Veröffentlichungen behalten, und die Reihenfolge ihrer Schritte |
+| `release_backlog.py` | `ReleaseBacklog`: die verpassten Veröffentlichungen, die eine Funktion noch braucht, und die Runden im Hintergrund, die sie abrufen |
+| `rain_events_tracker.py` | Die Regenereignisse eines Konfigurationseintrags in Home Assistant: Nachfüllen im Hintergrund, Verfolgen, was eilig zu speichern ist |
+| `hourly_history.py` | Die gemessenen Stunden, die ein Konfigurationseintrag behält, und das Nachfüllen der verpassten |
+| `stored_state.py`, `save_deadline.py` | Wie diese beiden je eine Datei führen: laden, verwerfen, alle 6 Stunden gemeinsam oder sofort speichern, löschen |
 | `release_grid.py` | `ReleaseGrid`: die Veröffentlichungstermine eines Produkts auf seiner eigenen Uhr |
+| `release_schedule.py` | `ReleaseSchedule`: das Raster plus Verzögerung und Karenzzeit: welche Veröffentlichung fällig ist, wann sie abgerufen wird, wann ein Wert zu alt ist |
 | `config_flow.py`, `options.py` | Einrichtungs- und Optionsformular und der Ablauf der Regenwarnungen als Untereinträge; `DwdOptions`, die Optionen als ein typisierter Schnappschuss, und `rain_warning_rule()` für die Daten einer Warnung |
 | `utils.py` | Der HTTP-Helfer, ein Download-Cache pro Konfigurationseintrag, ein Fehler-Latch |
 | `radar/` | Der Kern ohne Home Assistant: ODIM_H5-Leser, das Gitter, Range-Anfragen auf Tar-Archive, Nowcast-, Regenereignis- und Regenwarnungs-Logik |
 
-`radar/` und `release_grid.py` importieren nichts aus Home Assistant, sodass
-die Teststufen parser und reference sie ohne Home Assistant testen können.
+`radar/`, `release_grid.py` und `release_schedule.py` importieren nichts aus
+Home Assistant, sodass sie sich mit einfachen Zeitpunkten und Dateien testen
+lassen.
 
 ## Datenfluss {#data-flow}
 
@@ -53,11 +58,15 @@ Coordinator, mit seinem eigenen Zeitplan.
 Veröffentlichung abrufen lässt, ohne den Coordinator zu bewegen; das
 Nachholen der Summen und die Lückenprüfung des Trockenzählers verlassen sich
 darauf. Was die Übernahme einer Veröffentlichung sonst noch tun soll, gehört
-in `_async_on_new_release`, das nie eine Ausnahme wirft.
+in `_async_on_new_release`, das nie eine Ausnahme wirft. Was ein Produkt über
+Veröffentlichungen hinweg verfolgt (der Regenereignis-Tracker, der stündliche
+Verlauf), meldet sich bei der Einrichtung als Listener für Veröffentlichungen
+an; das Produkt kennt es nicht, und was ein Listener den Daten hinzufügt, wird
+zusammen mit der Veröffentlichung sichtbar.
 
 ## Veröffentlichungszeitpunkte {#release-timing}
 
-Jede Berechnung von Veröffentlichungen läuft über das `ReleaseGrid` des
+Jede Berechnung von Veröffentlichungen läuft über den `ReleaseSchedule` des
 Coordinators, auf der eigenen Uhr des Produkts: UTC für die meisten Produkte,
 die lokale Zeitzone von Home Assistant für das tägliche `sf_2350`, dessen
 Veröffentlichungen an den Tagen der Zeitumstellung 23 oder 25 Stunden
@@ -95,6 +104,10 @@ veröffentlicht, ist der Normalfall.
   [ADR 0007](/development/adr/0007-staleness-deadline-on-the-overdue-release).
 - **Ein ausgefallenes Produkt legt den Konfigurationseintrag nicht lahm.**
   Die Einrichtung scheitert nur, wenn jedes Produkt scheitert.
+- **Ein langsamer Download hält den Start nicht auf.** Die Einrichtung wartet
+  höchstens 8 Sekunden auf die ersten Downloads; was dann noch läuft, geht im
+  Hintergrund weiter und wird veröffentlicht, sobald es fertig ist
+  ([ADR 0016](/development/adr/0016-setup-waits-8-seconds-for-the-first-downloads)).
 - **Eine Zelle ohne Daten wird beim Wechsel protokolliert.** Fällt ein Radar
   aus dem Komposit des DWD heraus, gelingt jeder Abruf weiterhin, aber die
   Zelle ist leer; der Coordinator protokolliert eine Warnung, wenn die Daten
@@ -136,7 +149,11 @@ solcher Rückfälle.
 - **Laufende Summen** hängen an der Veröffentlichung, nie an einer Änderung
   des Werts, und holen verpasste Veröffentlichungen aus einer gespeicherten
   Liste offener Einträge nach
-  ([ADR 0005](/development/adr/0005-running-totals)).
+  ([ADR 0005](/development/adr/0005-running-totals)). Die Summen, der
+  Trockenzähler und der stündliche Verlauf rufen Verpasstes über denselben
+  `ReleaseBacklog` ab: Eine Datei, die der DWD nicht hat, wird übersprungen,
+  ein Ausfall beendet die Runde
+  ([ADR 0015](/development/adr/0015-a-missing-file-does-not-hold-up-a-backlog)).
 - **Zeitraum ohne Niederschlag** bindet sich an den Coordinator der gewählten
   Quelle; RW wird aus seinen 10-Minuten-Läufen gezählt
   ([ADR 0003](/development/adr/0003-rw-10-minute-runs-only-for-the-dry-streak)),

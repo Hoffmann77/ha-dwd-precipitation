@@ -13,50 +13,35 @@ the history also fetches the hours it is missing itself, as far back as
 OpenData keeps them (RW_KEPT), and every other fetch of an hour it already
 holds is answered from it instead of downloaded again.
 
-Kept in a Store per entry; idle data is written at the entry's SaveDeadline,
-and at once after a round that fetched hours, since refetching 47 files after
-a second crash would cost more than one write.
+Kept in a file per entry (StoredState); written at the entry's SaveDeadline,
+and within seconds of a round that fetched hours, since refetching 47 files
+after a second crash would cost more than one write.
 
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from typing import Any
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN, RW_KEPT
+from .const import KEY_AMOUNT, RW_KEPT
 from .radar.isotime import iso, parse_utc
+from .release_backlog import ReleaseBacklog, Round
 from .release_grid import ReleaseGrid
 from .save_deadline import SaveDeadline
+from .stored_state import StateFile, StoredState
 from .utils import FailureLatch
 
+if TYPE_CHECKING:
+    from .products import RadolanRW
+
 _LOGGER = logging.getLogger(__name__)
-
-HOURLY_HISTORY_STORE_VERSION = 1
-
-# How soon the history is written after a round that fetched hours.
-HOURLY_HISTORY_FILL_SAVE_DELAY = timedelta(seconds=10)
-
-
-def hourly_history_store(hass: HomeAssistant, entry_id: str) -> Store:
-    """Return the Store of one config entry's hourly history.
-
-    The one place it is built, so the history and the clean-up on option-off
-    and entry removal use the same key and version.
-
-    """
-    return Store(
-        hass, HOURLY_HISTORY_STORE_VERSION, f"{DOMAIN}.{entry_id}.hourly_history"
-    )
-
 
 @dataclass
 class HourlyHistoryState:
@@ -95,6 +80,18 @@ class HourlyHistoryState:
         return cls(out)
 
 
+HISTORY_FILE = StateFile(
+    "hourly_history",
+    version=1,
+    empty=HourlyHistoryState,
+    parse=HourlyHistoryState.from_dict,
+    discarded=(
+        "Discarding the saved hourly precipitation history, which could not be "
+        "read (%s). Hours DWD still serves are fetched again"
+    ),
+)
+
+
 def hour_window(grid: ReleaseGrid, latest: datetime, kept: int) -> list[datetime]:
     """Return the ends of the ``kept`` hours up to ``latest``, oldest first.
 
@@ -112,19 +109,6 @@ def missing_hours(
     return [t for t in hour_window(grid, latest, kept) if t not in state.hours]
 
 
-def hours_to_fetch(
-    state: HourlyHistoryState, grid: ReleaseGrid, latest: datetime, kept: int
-) -> list[datetime]:
-    """Return the missing hours OpenData still keeps, newest first.
-
-    ``latest`` is the newest RW release published. Newest first, so an hour
-    DWD deleted a little early at the old end cannot hold up the rest.
-
-    """
-    oldest = grid.back(latest, RW_KEPT)
-    return [t for t in reversed(missing_hours(state, grid, latest, kept)) if t >= oldest]
-
-
 class HourlyHistory:
     """Keep one entry's RW hours across releases and restarts."""
 
@@ -132,39 +116,42 @@ class HourlyHistory:
         self,
         hass: HomeAssistant,
         entry: ConfigEntry,
-        grid: ReleaseGrid,
+        rw: RadolanRW,
         hours_kept: int,
+        *,
         fetch: Callable[[datetime], Awaitable[float | None]] | None,
-        store: Store | None = None,
+        save_deadline: SaveDeadline,
     ) -> None:
         """Set up the history; nothing is loaded before it is first used.
 
-        ``grid`` is RW's release grid, ``hours_kept`` the hourly_history_hours
-        option, and ``fetch`` downloads one past hour's amount for the
-        location (None when the fetch option is off: then only hours read
-        anyway are kept). The history is written once more when the entry
-        unloads, so a reload reads it back.
+        ``rw`` is the product whose hours are kept, ``hours_kept`` the
+        hourly_history_hours option, and ``fetch`` downloads one past hour's
+        amount for the location (None when the fetch option is off: then only
+        hours read anyway are kept). ``save_deadline`` is when idle data is
+        written, shared with the entry's other stores. The history is written
+        once more when the entry unloads, so a reload reads it back.
 
         """
-        self._hass = hass
-        self._entry = entry
-        self.grid = grid
+        self.grid = rw.schedule.grid
         self.hours_kept = hours_kept
-        self._fetch = fetch
-        self.store = store if store is not None else hourly_history_store(hass, entry.entry_id)
-        # Setup replaces it with the one the entry's other stores share.
-        self.save_deadline = SaveDeadline()
-        self.state: HourlyHistoryState | None = None
-        self._load_lock = asyncio.Lock()
+        self._backlog: ReleaseBacklog[float | None] | None = None
+        if fetch is not None:
+            self._backlog = ReleaseBacklog(
+                rw,
+                RW_KEPT,
+                fetch=fetch,
+                take=self._take,
+                finished=self._round_finished,
+                name=lambda: "Hourly precipitation history fill",
+            )
+        self.stored = StoredState(hass, entry, HISTORY_FILE, save_deadline)
         self._listeners: list[CALLBACK_TYPE] = []
-        self.fill_task: asyncio.Task | None = None
         self._fill_latch = FailureLatch()
-        entry.async_on_unload(self.async_save)
 
-    @staticmethod
-    async def async_remove(hass: HomeAssistant, entry_id: str) -> None:
-        """Delete an entry's stored history (option turned off, entry removed)."""
-        await hourly_history_store(hass, entry_id).async_remove()
+    @property
+    def state(self) -> HourlyHistoryState | None:
+        """Return the hours held; None before they were loaded."""
+        return self.stored.state
 
     @callback
     def async_add_listener(self, update: CALLBACK_TYPE) -> CALLBACK_TYPE:
@@ -179,29 +166,13 @@ class HourlyHistory:
             update()
 
     async def async_state(self) -> HourlyHistoryState:
-        """Return the history, loading it from the store on first use.
+        """Return the history, loading it from its file on first use.
 
-        A store that cannot be read is discarded with a warning: the hours
-        OpenData still keeps are fetched again, the older ones stay missing.
+        If that cannot be read, the hours OpenData still keeps are fetched
+        again; the older ones stay missing.
 
         """
-        async with self._load_lock:
-            if self.state is None:
-                self.state = await self._async_load()
-        return self.state
-
-    async def _async_load(self) -> HourlyHistoryState:
-        """Read the history from the store; an empty one if it cannot be read."""
-        try:
-            raw = await self.store.async_load()
-            return HourlyHistoryState.from_dict(raw) if raw else HourlyHistoryState()
-        except Exception as err:  # noqa: BLE001 - any unreadable store
-            _LOGGER.warning(
-                "Discarding the saved hourly precipitation history, which could "
-                "not be read (%s). Hours DWD still serves are fetched again",
-                err or type(err).__name__,
-            )
-            return HourlyHistoryState()
+        return await self.stored.async_get()
 
     async def async_lookup(self, hour: datetime) -> tuple[bool, float | None]:
         """Return whether ``hour`` is held, and its amount (None: no data)."""
@@ -218,25 +189,34 @@ class HourlyHistory:
         """
         try:
             if self._keep(await self.async_state(), hour, mm):
-                self._schedule_save()
+                if self._backlog is not None:
+                    self._backlog.discard(hour)
+                self.stored.save_idle()
                 self._notify()
         except Exception:  # noqa: BLE001 - a history failure must not fail a fetch
             _LOGGER.exception("Could not record RW hour %s in the hourly history", hour)
 
-    async def async_on_release(self, release: datetime, mm: float | None) -> None:
+    async def async_on_release(
+        self, release: datetime, data: dict[str, Any], metadata: dict[str, Any]
+    ) -> None:
         """Keep the release RW adopts, drop what left the window, fill the rest.
 
-        Called by the RW coordinator before it publishes the release, so the
+        RW's release listener, called before the release is published, so the
         sensor shows it with the update. Never raises.
 
         """
         try:
             state = await self.async_state()
-            self._keep(state, release, mm)
+            self._keep(state, release, data.get(KEY_AMOUNT))
             oldest = hour_window(self.grid, release, self.hours_kept)[0]
             state.hours = {t: v for t, v in state.hours.items() if t >= oldest}
-            self._schedule_save()
-            self._start_fill(state, release)
+            self.stored.save_idle()
+            if self._backlog is not None:
+                # Every missing hour; start() leaves out what OpenData lacks.
+                self._backlog.releases = missing_hours(
+                    state, self.grid, release, self.hours_kept
+                )
+                self._backlog.start(release)
         except Exception:  # noqa: BLE001 - a history failure must not fail RW
             _LOGGER.exception("Could not update the hourly precipitation history")
 
@@ -251,65 +231,31 @@ class HourlyHistory:
         state.hours[hour] = mm
         return True
 
-    def _schedule_save(self) -> None:
-        """Write the history at the entry's idle-save deadline."""
+    def _take(self, hour: datetime, mm: float | None) -> None:
+        """Keep one hour the fill fetched."""
         if self.state is not None:
-            self.save_deadline.delay_save(self.store, self.state.as_dict)
+            self.state.hours[hour] = mm
 
-    def _start_fill(self, state: HourlyHistoryState, latest: datetime) -> None:
-        """Fetch the missing hours in the background, one round at a time.
+    def _round_finished(self, done: Round) -> None:
+        """Save and show what a fill round fetched; log a run of failures once.
 
-        Only with the fetch option, and only hours OpenData still keeps. A
-        round already running is left to finish; the next release starts
-        another for what is still missing.
+        What is still missing is fetched with the next release.
 
         """
-        if self._fetch is None or (self.fill_task is not None and not self.fill_task.done()):
-            return
-        if not hours_to_fetch(state, self.grid, latest, self.hours_kept):
-            return
-        self.fill_task = self._entry.async_create_background_task(
-            self._hass, self._async_fill(state, latest), "dwd_precipitation hourly history fill"
-        )
-
-    async def _async_fill(self, state: HourlyHistoryState, latest: datetime) -> None:
-        """Fetch the missing hours, newest first; the first failure ends the round.
-
-        A failure is logged once per run of failures; the next release retries.
-        A round that added hours is written soon and shown at once.
-
-        """
-        assert self._fetch is not None
-        added = False
-        try:
-            for hour in hours_to_fetch(state, self.grid, latest, self.hours_kept):
-                try:
-                    mm = await self._fetch(hour)
-                except Exception as err:  # noqa: BLE001 - retried with the next release
-                    _LOGGER.debug("Could not fetch RW %s for the hourly history: %s", hour, err)
-                    if self._fill_latch.fail():
-                        _LOGGER.info(
-                            "Could not fetch the missed DWD RW hour ending %s for the "
-                            "hourly precipitation history (%s). It stays missing and "
-                            "is retried with the next RW release",
-                            hour.strftime("%Y-%m-%d %H:%M UTC"),
-                            err or type(err).__name__,
-                        )
-                    return
-                state.hours[hour] = mm
-                added = True
+        if done.failure is None:
             self._fill_latch.ok()
-        finally:
-            if added:
-                self.store.async_delay_save(
-                    state.as_dict, HOURLY_HISTORY_FILL_SAVE_DELAY.total_seconds()
-                )
-                self._notify()
-
-    async def async_save(self) -> None:
-        """Write the history now (entry unload); nothing before it is loaded."""
-        if self.state is not None:
-            await self.store.async_save(self.state.as_dict())
+        elif self._fill_latch.fail():
+            hour, err = done.failure
+            _LOGGER.info(
+                "Could not fetch the missed DWD RW hour ending %s for the "
+                "hourly precipitation history (%s). It stays missing and "
+                "is retried with the next RW release",
+                hour.strftime("%Y-%m-%d %H:%M UTC"),
+                err or type(err).__name__,
+            )
+        if done.fetched:
+            self.stored.save_soon()
+            self._notify()
 
     def view(self, latest: datetime | None) -> dict[str, Any]:
         """Return the sensor's attributes for the window ending ``latest``.
@@ -343,3 +289,29 @@ class HourlyHistory:
         oldest = hour_window(self.grid, latest, self.hours_kept)[0]
         held = [t for t in self.state.hours if oldest <= t <= latest]
         return max(held, default=None)
+
+
+def build_hourly_history(
+    hass: HomeAssistant, entry: ConfigEntry, rw: RadolanRW, save_deadline: SaveDeadline
+) -> HourlyHistory | None:
+    """Return the entry's hourly history, following ``rw``; None without the option.
+
+    Called once at setup, before the first refresh. The history listens to
+    every release RW adopts, and RW answers a past hour from it instead of
+    downloading it again.
+
+    """
+    options = rw.options
+    if not options.hourly_history:
+        return None
+    history = HourlyHistory(
+        hass,
+        entry,
+        rw,
+        options.hourly_history_hours,
+        fetch=rw.async_download_hour if options.hourly_history_fetch else None,
+        save_deadline=save_deadline,
+    )
+    rw.history = history
+    rw.async_add_release_listener(history.async_on_release)
+    return history

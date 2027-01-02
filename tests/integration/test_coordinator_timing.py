@@ -75,10 +75,10 @@ async def test_overlapping_refreshes_fetch_once(make_coordinator, hass) -> None:
         assert "._async_refresh(" not in inspect.getsource(module)
 
 
-async def test_rs_track_time_change_args(make_coordinator):
+async def test_rs_fetch_times(make_coordinator):
     """RS: 5-min cadence, +4m15s availability → all hours, minutes {4,9,…,59}, sec 15."""
     coord = make_coordinator(RadvorRS)
-    args = coord.track_time_change_args
+    args = coord.schedule.fetch_times()
     assert len(args) == 1
     entry = args[0]
     assert entry["second"] == 15
@@ -86,10 +86,10 @@ async def test_rs_track_time_change_args(make_coordinator):
     assert entry["minute"] == [4, 9, 14, 19, 24, 29, 34, 39, 44, 49, 54, 59]
 
 
-async def test_rw_track_time_change_args(make_coordinator):
+async def test_rw_fetch_times(make_coordinator):
     """RW: hourly at :00 + 27m delay → all hours at minute 27, second 0."""
     coord = make_coordinator(RadolanRW)
-    args = coord.track_time_change_args
+    args = coord.schedule.fetch_times()
     assert len(args) == 1
     entry = args[0]
     assert entry["second"] == 0
@@ -97,19 +97,19 @@ async def test_rw_track_time_change_args(make_coordinator):
     assert entry["hour"] == list(range(24))
 
 
-async def test_rw_get_latest_release(make_coordinator):
+async def test_rw_latest_due(make_coordinator):
     """13:00 − 27m delay = 12:33 → previous :00 release is 12:00."""
     coord = make_coordinator(RadolanRW)
     now = datetime(2025, 6, 1, 13, 0, tzinfo=UTC)
-    assert coord._get_latest_release(now) == datetime(2025, 6, 1, 12, 0, tzinfo=UTC)
+    assert coord.schedule.latest_due(now) == datetime(2025, 6, 1, 12, 0, tzinfo=UTC)
     # 12:26 − 27m = 11:59 → still 11:00.
     now = datetime(2025, 6, 1, 12, 26, tzinfo=UTC)
-    assert coord._get_latest_release(now) == datetime(2025, 6, 1, 11, 0, tzinfo=UTC)
+    assert coord.schedule.latest_due(now) == datetime(2025, 6, 1, 11, 0, tzinfo=UTC)
 
 
 async def test_release_at_or_before_maps_the_grid(make_coordinator):
     """A release maps to itself; anything off the grid to the release before it."""
-    grid = make_coordinator(RadolanRW).grid
+    grid = make_coordinator(RadolanRW).schedule.grid
     release = datetime(2025, 6, 1, 12, 0, tzinfo=UTC)
     assert grid.at_or_before(release) == release
     # A timestamp from RW's old HH:50 grid is off it.
@@ -122,12 +122,11 @@ async def test_stale_deadline_runs_from_the_overdue_release(make_coordinator):
     coord = make_coordinator(RadolanRW)
 
     coord.curr_release = None
-    assert coord._stale_deadline() is None
     assert coord._data_is_stale(datetime(2025, 6, 1, 13, 0, tzinfo=UTC)) is True
 
     # cached 11:00; the 12:00 release is due at 12:27, and we give it 6 more min
     coord.curr_release = datetime(2025, 6, 1, 11, 0, tzinfo=UTC)
-    assert coord._stale_deadline() == datetime(2025, 6, 1, 12, 33, tzinfo=UTC)
+    assert coord.schedule.stale_at(coord.curr_release) == datetime(2025, 6, 1, 12, 33, tzinfo=UTC)
     assert coord._data_is_stale(datetime(2025, 6, 1, 12, 27, tzinfo=UTC)) is False
     assert coord._data_is_stale(datetime(2025, 6, 1, 12, 33, tzinfo=UTC)) is False
     assert coord._data_is_stale(datetime(2025, 6, 1, 12, 34, tzinfo=UTC)) is True
@@ -139,7 +138,7 @@ async def test_rs_rides_out_one_late_release(make_coordinator):
     coord.curr_release = datetime(2026, 9, 17, 6, 35, tzinfo=UTC)
 
     # 06:40 is due at 06:44:15; RS keeps trying for it until 06:50:15.
-    assert coord._stale_deadline() == datetime(2026, 9, 17, 6, 50, 15, tzinfo=UTC)
+    assert coord.schedule.stale_at(coord.curr_release) == datetime(2026, 9, 17, 6, 50, 15, tzinfo=UTC)
 
     for moment in ("06:44:15", "06:45:15", "06:46:20", "06:49:15"):
         now = datetime.strptime(f"2026-09-17 {moment}", "%Y-%m-%d %H:%M:%S")
@@ -162,7 +161,7 @@ async def test_stale_deadline_never_lands_on_a_fetch(make_coordinator, cls):
 
     release = datetime(2025, 6, 1, 0, 0, tzinfo=UTC)
     coord = make_coordinator(cls, curr_release=release)
-    deadline = coord._stale_deadline()
+    deadline = coord.schedule.stale_at(coord.curr_release)
 
     fetches = {
         release + n * cls.RELEASE_INTERVAL + cls.RELEASE_DELAY for n in range(-2, 50)
@@ -562,7 +561,7 @@ async def test_daily_deadline_follows_the_local_release_grid(make_coordinator):
     with patch.object(
         coordinator_mod.dt_util, "get_default_time_zone", lambda: berlin
     ):
-        deadline = coord._stale_deadline()
+        deadline = coord.schedule.stale_at(coord.curr_release)
 
     next_release = datetime(2025, 10, 26, 23, 50, tzinfo=berlin).astimezone(UTC)
     # RELEASE_DELAY (30 min 30 s, the HDF5 edition) + OVERDUE_GRACE (30 min).
@@ -620,7 +619,7 @@ async def test_fetch_jitter_shifts_the_schedule_and_the_deadline_together(make_c
     """Jitter lives in the delay, so it must not eat into the deadline margin.
 
     Everything that decides when a release is ours to fetch derives from
-    release_delay, so adding the offset there moves the fetch grid and the
+    the schedule's delay, so adding the offset there moves the fetch grid and the
     staleness deadline by the same amount. Delaying the fetch on its own
     instead would close the gap between them.
     """
@@ -632,11 +631,11 @@ async def test_fetch_jitter_shifts_the_schedule_and_the_deadline_together(make_c
             cls, jitter=timedelta(seconds=seconds), curr_release=release
         )
 
-        assert coord.release_delay == cls.RELEASE_DELAY + timedelta(seconds=seconds)
+        assert coord.schedule.delay == cls.RELEASE_DELAY + timedelta(seconds=seconds)
 
-        deadline = coord._stale_deadline()
+        deadline = coord.schedule.stale_at(coord.curr_release)
         fetches = [
-            release + n * cls.RELEASE_INTERVAL + coord.release_delay for n in range(60)
+            release + n * cls.RELEASE_INTERVAL + coord.schedule.delay for n in range(60)
         ]
         margins.add(deadline - max(f for f in fetches if f < deadline))
 
@@ -688,10 +687,10 @@ def test_fetch_jitter_stays_well_inside_one_release():
 
 
 async def test_fetch_jitter_keeps_the_schedule_on_whole_seconds(make_coordinator):
-    """track_time_change_args is built from whole seconds; jitter must be too."""
+    """The fetch times are built from whole seconds; jitter must be too."""
     for seconds in (0, 17, 30):
         coord = make_coordinator(RadvorRS, jitter=timedelta(seconds=seconds))
-        args = coord.track_time_change_args
+        args = coord.schedule.fetch_times()
 
         assert len(args) == 1
         assert args[0]["second"] == 15 + seconds

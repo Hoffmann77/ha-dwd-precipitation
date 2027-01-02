@@ -69,7 +69,8 @@ the clock hours it missed are checked against DWD's gauge-adjusted hour
 the threshold resets the counter to that hour's end. The same check covers
 the time Home Assistant was down, and time DWD failed to publish.
 
-The hours are fetched in the background, newest first. DWD keeps them for
+The hours are fetched in the background, newest first. An hour DWD never
+published is left out, without holding up the others. DWD keeps the files for
 two days, so an older gap is not checked. See
 [ADR 0011](/development/adr/0011-dry-streak-gaps-checked-against-rw) for
 the reasoning.
